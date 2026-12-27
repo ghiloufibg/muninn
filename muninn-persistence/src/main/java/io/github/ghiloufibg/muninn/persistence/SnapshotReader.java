@@ -1,6 +1,7 @@
 package io.github.ghiloufibg.muninn.persistence;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.core.StreamId;
 import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Keyspace;
@@ -8,11 +9,16 @@ import io.github.ghiloufibg.muninn.store.RHash;
 import io.github.ghiloufibg.muninn.store.RList;
 import io.github.ghiloufibg.muninn.store.RSet;
 import io.github.ghiloufibg.muninn.store.RSortedSet;
+import io.github.ghiloufibg.muninn.store.RStream;
 import io.github.ghiloufibg.muninn.store.RString;
 import io.github.ghiloufibg.muninn.store.RedisValue;
+import io.github.ghiloufibg.muninn.store.StreamGroup;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.OptionalLong;
 
 /** Decodes the body of a snapshot whose checksum has already been verified. */
 final class SnapshotReader {
@@ -107,8 +113,53 @@ final class SnapshotReader {
         }
         yield set;
       }
+      case SnapshotFormat.TYPE_STREAM -> readStream();
       default -> throw new MuninnPersistenceException("unknown snapshot entry type " + type);
     };
+  }
+
+  private RStream readStream() throws IOException {
+    final StreamId lastId = readId();
+    final long entriesAdded = input.readLong();
+    final StreamId maxDeletedId = readId();
+    final RStream stream = new RStream();
+    for (int remaining = readSize(); remaining > 0; remaining--) {
+      final StreamId id = readId();
+      final List<Bytes> fields = new ArrayList<>();
+      for (int unread = readSize(); unread > 0; unread--) {
+        fields.add(readBytes());
+      }
+      stream.append(id, fields);
+    }
+    stream.setHistory(lastId, entriesAdded, maxDeletedId);
+    for (int remaining = readSize(); remaining > 0; remaining--) {
+      stream.addGroup(readBytes(), readGroup());
+    }
+    return stream;
+  }
+
+  private StreamGroup readGroup() throws IOException {
+    final StreamId lastDelivered = readId();
+    final long entriesRead = input.readLong();
+    final StreamGroup group =
+        new StreamGroup(
+            lastDelivered,
+            entriesRead == SnapshotFormat.UNKNOWN
+                ? OptionalLong.empty()
+                : OptionalLong.of(entriesRead));
+    for (int remaining = readSize(); remaining > 0; remaining--) {
+      final Bytes consumer = readBytes();
+      group.see(consumer, input.readLong());
+      for (int pending = readSize(); pending > 0; pending--) {
+        group.assign(
+            readId(), new StreamGroup.Pending(consumer, input.readLong(), input.readLong()));
+      }
+    }
+    return group;
+  }
+
+  private StreamId readId() throws IOException {
+    return new StreamId(input.readLong(), input.readLong());
   }
 
   private Bytes readBytes() throws IOException {

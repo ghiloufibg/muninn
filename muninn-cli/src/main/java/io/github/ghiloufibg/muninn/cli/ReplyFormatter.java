@@ -27,6 +27,7 @@ final class ReplyFormatter {
       case Resp.NullReply _ -> "(nil)";
       case Resp.ArrayReply array -> formatElements(array.elements(), indent);
       case Resp.MapReply map -> formatElements(map.keysAndValues(), indent);
+      case Resp.KeyedReply keyed -> formatElements(keyed.keysAndValues(), indent);
       case Resp.SetReply set -> formatElements(set.members(), indent);
     };
   }

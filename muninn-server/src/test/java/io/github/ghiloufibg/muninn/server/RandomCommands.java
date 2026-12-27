@@ -2,6 +2,7 @@ package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.client.MuninnClient;
 import io.github.ghiloufibg.muninn.protocol.Resp;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.TreeMap;
@@ -22,9 +23,9 @@ final class RandomCommands {
     final String key = Integer.toString(random.nextInt(KEYS_PER_TYPE));
     final String item = Integer.toString(random.nextInt(300));
     final String other = Integer.toString(random.nextInt(KEYS_PER_TYPE));
-    final int type = random.nextInt(5);
+    final int type = random.nextInt(6);
     final String command =
-        switch (random.nextInt(37)) {
+        switch (random.nextInt(48)) {
           case 0 -> "SET s" + key + " " + item;
           case 1 -> "SET s" + key + " " + item + " EX 10000";
           case 2 -> "INCRBYFLOAT s" + key + " 0.1";
@@ -42,7 +43,7 @@ final class RandomCommands {
           case 17 -> "SADD t" + key + " m" + item;
           case 18 -> "SPOP t" + key + " 3";
           case 19, 20 -> "ZADD z" + key + " " + item + ".5 m" + item;
-          case 22 -> "EXPIRE " + "slhtz".charAt(random.nextInt(5)) + key + " -1";
+          case 22 -> "EXPIRE " + "slhtzx".charAt(type) + key + " -1";
           case 23 -> "SET s" + key + " " + item + " EXAT 1";
           case 21 -> "ZPOPMIN z" + key;
           case 24 -> "RENAME s" + key + " s" + random.nextInt(KEYS_PER_TYPE);
@@ -57,14 +58,26 @@ final class RandomCommands {
           case 33 -> "ZREMRANGEBYRANK z" + key + " 0 1";
           case 34 ->
               "COPY "
-                  + "slhtz".charAt(type)
+                  + "slhtzx".charAt(type)
                   + key
                   + " "
-                  + "slhtz".charAt(type)
+                  + "slhtzx".charAt(type)
                   + other
                   + " REPLACE";
-          case 35 -> "EXPIRE " + "slhtz".charAt(type) + key + " 20000 GT";
-          default -> "EXPIRE " + "lhtz".charAt(random.nextInt(4)) + key + " 10000";
+          case 35 -> "EXPIRE " + "slhtzx".charAt(type) + key + " 20000 GT";
+          case 36, 37, 38 -> "XADD x" + key + " * f " + item + " g x" + item;
+          case 39 -> "XADD x" + key + " MAXLEN ~ 120 * f " + item;
+          case 40 -> "XADD x" + key + " MAXLEN 60 * f " + item;
+          case 41 -> "XGROUP CREATE x" + key + " g" + other + " 0 MKSTREAM";
+          case 42, 43 ->
+              "XREADGROUP GROUP g" + other + " c" + type + " COUNT 5 STREAMS x" + key + " >";
+          case 44 -> "XREADGROUP GROUP g" + other + " c" + type + " COUNT 2 STREAMS x" + key + " 0";
+          case 45 -> "XAUTOCLAIM x" + key + " g" + other + " c" + type + " 0 0 COUNT 3";
+          case 46 ->
+              random.nextInt(4) == 0
+                  ? "XGROUP DELCONSUMER x" + key + " g" + other + " c" + type
+                  : "XTRIM x" + key + " MAXLEN ~ 50";
+          default -> "EXPIRE " + "lhtzx".charAt(random.nextInt(5)) + key + " 10000";
         };
     return command.split(" ");
   }
@@ -78,6 +91,7 @@ final class RandomCommands {
             case 's' -> client.call("GET", key);
             case 'l' -> client.call("LRANGE", key, "0", "-1");
             case 'h' -> client.call("HGETALL", key);
+            case 'x' -> describeStream(client, key);
             case 't' -> client.call("SMEMBERS", key);
             default -> client.call("ZRANGE", key, "0", "-1", "WITHSCORES");
           };
@@ -85,6 +99,23 @@ final class RandomCommands {
       contents.put(key, (expires ? "expires " : "stays ") + normalize(key, value));
     }
     return contents.toString();
+  }
+
+  private static Resp describeStream(final MuninnClient client, final String key) {
+    final List<Resp> parts = new ArrayList<>();
+    parts.add(client.call("XRANGE", key, "-", "+"));
+    parts.add(client.call("XINFO", "GROUPS", key));
+    for (int group = 0; group < KEYS_PER_TYPE; group++) {
+      final Resp pending = client.call("XPENDING", key, "g" + group, "-", "+", "100000");
+      if (pending instanceof Resp.ArrayReply rows) {
+        for (final Resp row : rows.elements()) {
+          final List<Resp> columns = ((Resp.ArrayReply) row).elements();
+          // Leaves out how long it has been idle, which changes all the time.
+          parts.add(Resp.array(columns.get(0), columns.get(1), columns.get(3)));
+        }
+      }
+    }
+    return new Resp.ArrayReply(parts);
   }
 
   // Tables iterate in an order that depends on their history, which is not part of the data.

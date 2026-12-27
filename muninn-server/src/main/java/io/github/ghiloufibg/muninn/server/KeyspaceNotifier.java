@@ -8,8 +8,10 @@ import io.github.ghiloufibg.muninn.protocol.command.KeyCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ListCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SetCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SortedSetCommand;
+import io.github.ghiloufibg.muninn.protocol.command.StreamCommand;
 import io.github.ghiloufibg.muninn.protocol.command.StringCommand;
 import io.github.ghiloufibg.muninn.store.ChangeListener;
+import java.util.Optional;
 
 /** Publishes changes to keys on the channels Redis uses for them, if configured to. */
 final class KeyspaceNotifier implements ChangeListener {
@@ -98,6 +100,7 @@ final class KeyspaceNotifier implements ChangeListener {
       case HashCommand hash -> new Event('h', nameOf(hash));
       case SetCommand set -> new Event('s', nameOf(set));
       case SortedSetCommand sortedSet -> new Event('z', nameOf(sortedSet));
+      case StreamCommand stream -> nameOf(stream).map(name -> new Event('t', name)).orElse(null);
       case KeyCommand.Copy _ -> new Event('g', "copy_to");
       default -> null;
     };
@@ -170,6 +173,23 @@ final class KeyspaceNotifier implements ChangeListener {
       case SortedSetCommand.Pop pop -> pop.highest() ? "zpopmax" : "zpopmin";
       default -> "zadd";
     };
+  }
+
+  /** Reading and claiming change a group, but are not announced. */
+  private Optional<String> nameOf(final StreamCommand command) {
+    return Optional.ofNullable(
+        switch (command) {
+          case StreamCommand.Add _ -> isFirstWrite() ? "xadd" : "xtrim";
+          case StreamCommand.Trim _ -> "xtrim";
+          case StreamCommand.Delete _ -> "xdel";
+          case StreamCommand.SetLastId _ -> "xsetid";
+          case StreamCommand.CreateGroup _ -> "xgroup-create";
+          case StreamCommand.MoveGroup _ -> "xgroup-setid";
+          case StreamCommand.RemoveGroup _ -> "xgroup-destroy";
+          case StreamCommand.CreateConsumer _ -> "xgroup-createconsumer";
+          case StreamCommand.RemoveConsumer _ -> "xgroup-delconsumer";
+          default -> null;
+        });
   }
 
   private static String nameOf(final SetCommand.Operation operation) {

@@ -8,9 +8,11 @@ import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ListCommand;
+import io.github.ghiloufibg.muninn.protocol.command.MayBlock;
 import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand.Address;
 import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
+import io.github.ghiloufibg.muninn.protocol.command.StreamCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SubscriptionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.TransactionCommand;
 import io.github.ghiloufibg.muninn.store.ChangeListener;
@@ -19,6 +21,8 @@ import io.github.ghiloufibg.muninn.store.Evictor;
 import io.github.ghiloufibg.muninn.store.ExpiryCycle;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import io.github.ghiloufibg.muninn.store.RList;
+import io.github.ghiloufibg.muninn.store.RStream;
+import io.github.ghiloufibg.muninn.store.RedisValue;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -340,11 +344,44 @@ final class CommandEngine {
     }
   }
 
+  private MayBlock startingNow(final Session session, final MayBlock command) {
+    return command instanceof StreamCommand.Read read
+        ? StreamCommands.startingNow(keyspace.db(session.database()), read)
+        : command;
+  }
+
   private void serve(final BlockedClients.DbKey key) {
-    Optional<BlockedClients.Waiter> waiter = blocked.longestWaiting(key);
+    final Optional<RedisValue> value = keyspace.db(key.database()).find(key.key());
+    if (value.isEmpty()) {
+      return;
+    }
+    switch (value.get()) {
+      case RList _ -> serveList(key);
+      case RStream _ -> serveStream(key);
+      default -> {
+        // Nobody waits for the other types.
+      }
+    }
+  }
+
+  /** Reading takes nothing away, so everyone gets a turn. */
+  private void serveStream(final BlockedClients.DbKey key) {
+    for (final BlockedClients.Waiter waiter :
+        blocked.allWaiting(key, StreamCommand.Reading.class)) {
+      final Command command = (StreamCommand.Reading) waiter.command();
+      final Resp reply = executor.execute(waiter.session(), new Request(command, List.of()));
+      if (!(reply instanceof Resp.NullReply)) {
+        release(waiter.session(), reply);
+      }
+    }
+  }
+
+  private void serveList(final BlockedClients.DbKey key) {
+    Optional<BlockedClients.Waiter> waiter =
+        blocked.longestWaiting(key, ListCommand.Blocking.class);
     while (waiter.isPresent() && holdsList(key)) {
       final ListCommand.Blocking command =
-          switch (waiter.get().command()) {
+          switch ((ListCommand.Blocking) waiter.get().command()) {
             case ListCommand.BlockingPop pop ->
                 new ListCommand.BlockingPop(List.of(key.key()), pop.end(), pop.timeout());
             case ListCommand.BlockingMove move -> move;
@@ -354,7 +391,7 @@ final class CommandEngine {
         return;
       }
       release(waiter.get().session(), reply);
-      waiter = blocked.longestWaiting(key);
+      waiter = blocked.longestWaiting(key, ListCommand.Blocking.class);
     }
   }
 
@@ -415,8 +452,9 @@ final class CommandEngine {
       final Resp reply = execute(session, request);
       if (mayBlock
           && reply instanceof Resp.NullReply
-          && request.command() instanceof ListCommand.Blocking command) {
-        blocked.block(session, command, nanoTime.getAsLong());
+          && request.command() instanceof MayBlock command
+          && command.waits()) {
+        blocked.block(session, startingNow(session, command), nanoTime.getAsLong());
       } else if (request.command() instanceof ServerCommand.Shutdown && reply == Resp.OK) {
         // As in Redis, success shows only by the connection closing.
         shuttingDown = true;

@@ -195,11 +195,11 @@ final class CommandExecutor {
       return dispatcher.dispatch(session, request.command());
     } finally {
       // Also after a failure, so that whatever it did change reaches the log.
-      final List<Bytes> logged = propagation.take(request.arguments());
+      final List<List<Bytes>> logged = propagation.take(request.arguments());
       if (keyspace.mutations() != mutationsBefore) {
-        log(database, logged);
+        logged.forEach(command -> log(database, command));
       } else if (request.command() instanceof ServerCommand.Publish) {
-        feed.append(database, logged);
+        logged.forEach(command -> feed.append(database, command));
       }
     }
   }

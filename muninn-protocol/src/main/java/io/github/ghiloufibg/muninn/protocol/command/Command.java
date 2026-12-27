@@ -12,4 +12,5 @@ public sealed interface Command
         ListCommand,
         HashCommand,
         SetCommand,
-        SortedSetCommand {}
+        SortedSetCommand,
+        StreamCommand {}

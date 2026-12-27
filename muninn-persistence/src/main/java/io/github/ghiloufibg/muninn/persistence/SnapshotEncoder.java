@@ -1,15 +1,19 @@
 package io.github.ghiloufibg.muninn.persistence;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.core.StreamId;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import io.github.ghiloufibg.muninn.store.RHash;
 import io.github.ghiloufibg.muninn.store.RList;
 import io.github.ghiloufibg.muninn.store.RSet;
 import io.github.ghiloufibg.muninn.store.RSortedSet;
+import io.github.ghiloufibg.muninn.store.RStream;
 import io.github.ghiloufibg.muninn.store.RString;
 import io.github.ghiloufibg.muninn.store.RedisValue;
 import io.github.ghiloufibg.muninn.store.ScoredMember;
+import io.github.ghiloufibg.muninn.store.StreamEntry;
+import io.github.ghiloufibg.muninn.store.StreamGroup;
 import java.nio.ByteBuffer;
 import java.util.OptionalLong;
 
@@ -62,6 +66,7 @@ public final class SnapshotEncoder {
         writeSize(set.size());
         set.forEach(this::writeBytes);
       }
+      case RStream stream -> writeStream(stream);
       case RSortedSet sortedSet -> {
         writeSize(sortedSet.size());
         for (final ScoredMember entry : sortedSet.range(0, sortedSet.size())) {
@@ -72,6 +77,43 @@ public final class SnapshotEncoder {
     }
   }
 
+  private void writeStream(final RStream stream) {
+    writeId(stream.lastId());
+    writeLong(stream.entriesAdded());
+    writeId(stream.maxDeletedId());
+    writeSize(stream.size());
+    for (final StreamEntry entry :
+        stream.range(StreamId.MIN, StreamId.MAX, Long.MAX_VALUE, false)) {
+      writeId(entry.id());
+      writeSize(entry.fields().size());
+      entry.fields().forEach(this::writeBytes);
+    }
+    writeSize(stream.groups().size());
+    stream.groups().forEach(this::writeGroup);
+  }
+
+  private void writeGroup(final Bytes name, final StreamGroup group) {
+    writeBytes(name);
+    writeId(group.lastDelivered());
+    writeLong(group.entriesRead().orElse(SnapshotFormat.UNKNOWN));
+    writeSize(group.consumerCount());
+    for (final Bytes consumer : group.consumers()) {
+      writeBytes(consumer);
+      writeLong(group.lastSeen(consumer));
+      writeSize(group.pendingOf(consumer).size());
+      for (final StreamId id : group.pendingOf(consumer)) {
+        writeId(id);
+        writeLong(group.pending().get(id).deliveredAt());
+        writeLong(group.pending().get(id).deliveries());
+      }
+    }
+  }
+
+  private void writeId(final StreamId id) {
+    writeLong(id.millis());
+    writeLong(id.sequence());
+  }
+
   private static int typeOf(final RedisValue value) {
     return switch (value.type()) {
       case STRING -> SnapshotFormat.TYPE_STRING;
@@ -79,6 +121,7 @@ public final class SnapshotEncoder {
       case HASH -> SnapshotFormat.TYPE_HASH;
       case SET -> SnapshotFormat.TYPE_SET;
       case SORTED_SET -> SnapshotFormat.TYPE_SORTED_SET;
+      case STREAM -> SnapshotFormat.TYPE_STREAM;
     };
   }
 

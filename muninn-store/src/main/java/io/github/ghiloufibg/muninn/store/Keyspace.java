@@ -113,6 +113,7 @@ public final class Keyspace implements AutoCloseable {
         set.forEach(copy::add);
         yield copy;
       }
+      case RStream stream -> stream.copy();
       case RSortedSet set -> {
         final RSortedSet copy = new RSortedSet(encodingLimits, random);
         set.range(0, set.size()).forEach(entry -> copy.put(entry.member(), entry.score()));

@@ -40,13 +40,7 @@ public sealed interface ListCommand extends Command {
   record Remove(Bytes key, long count, Bytes value) implements ListCommand, ChangesData {}
 
   /** Commands that wait until one of their lists has an element. */
-  sealed interface Blocking extends ListCommand permits BlockingPop, BlockingMove {
-
-    List<Bytes> keys();
-
-    /** Empty to wait forever. */
-    Optional<Duration> timeout();
-  }
+  sealed interface Blocking extends ListCommand, MayBlock permits BlockingPop, BlockingMove {}
 
   record Move(Bytes source, Bytes destination, End from, End to)
       implements ListCommand, GrowsMemory {}

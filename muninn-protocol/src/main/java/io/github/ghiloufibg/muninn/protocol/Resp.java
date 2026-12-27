@@ -21,6 +21,9 @@ public sealed interface Resp {
   /** Keys at even positions, each followed by its value. */
   record MapReply(List<Resp> keysAndValues) implements Resp {}
 
+  /** Alternates keys and values. A map in RESP3, and an array of pairs in RESP2. */
+  record KeyedReply(List<Resp> keysAndValues) implements Resp {}
+
   record SetReply(List<Resp> members) implements Resp {}
 
   /** Members and scores in turn, which RESP3 groups in arrays of two. */

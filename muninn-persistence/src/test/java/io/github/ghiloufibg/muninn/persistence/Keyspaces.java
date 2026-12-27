@@ -1,6 +1,7 @@
 package io.github.ghiloufibg.muninn.persistence;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.core.StreamId;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
 import io.github.ghiloufibg.muninn.store.Keyspace;
@@ -8,12 +9,16 @@ import io.github.ghiloufibg.muninn.store.RHash;
 import io.github.ghiloufibg.muninn.store.RList;
 import io.github.ghiloufibg.muninn.store.RSet;
 import io.github.ghiloufibg.muninn.store.RSortedSet;
+import io.github.ghiloufibg.muninn.store.RStream;
 import io.github.ghiloufibg.muninn.store.RString;
 import io.github.ghiloufibg.muninn.store.RedisValue;
+import io.github.ghiloufibg.muninn.store.StreamGroup;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Random;
 import java.util.TreeMap;
 
@@ -60,11 +65,48 @@ final class Keyspaces {
       sortedSet.put(Bytes.of("m" + i), i / 7.0);
     }
     sortedSet.put(Bytes.of("top"), Double.POSITIVE_INFINITY);
+    db.put(Bytes.of("stream" + size), stream(size));
     db.put(Bytes.of("list" + size), list);
     db.put(Bytes.of("hash" + size), hash);
     db.put(Bytes.of("integers" + size), integers);
     db.put(Bytes.of("strings" + size), strings);
     db.put(Bytes.of("sorted" + size), sortedSet);
+  }
+
+  private static RStream stream(final int size) {
+    final RStream stream = new RStream();
+    for (int i = 1; i <= size; i++) {
+      stream.append(new StreamId(i, i), List.of(Bytes.of("f"), Bytes.of(i)));
+    }
+    stream.remove(new StreamId(2, 2));
+    final StreamGroup group = new StreamGroup(new StreamId(size, 0), OptionalLong.of(1));
+    for (int i = 1; i <= size; i++) {
+      group.assign(new StreamId(i, i), new StreamGroup.Pending(Bytes.of("c" + i % 2), NOW - i, i));
+    }
+    group.see(Bytes.of("idle"), NOW);
+    stream.addGroup(Bytes.of("g"), group);
+    stream.addGroup(Bytes.of("unread"), new StreamGroup(StreamId.MIN, OptionalLong.empty()));
+    return stream;
+  }
+
+  /** Everything about a stream except how it is laid out. */
+  private static String describe(final RStream stream) {
+    final StringBuilder text = new StringBuilder();
+    text.append(stream.range(StreamId.MIN, StreamId.MAX, Long.MAX_VALUE, false))
+        .append(stream.lastId())
+        .append(stream.maxDeletedId())
+        .append(stream.entriesAdded());
+    stream
+        .groups()
+        .forEach(
+            (name, group) -> {
+              text.append(name)
+                  .append(group.lastDelivered())
+                  .append(group.entriesRead())
+                  .append(group.pending());
+              group.consumers().forEach(each -> text.append(each).append(group.lastSeen(each)));
+            });
+    return text.toString();
   }
 
   /** Comparable contents of a keyspace: values, encodings and expiries. */
@@ -90,6 +132,7 @@ final class Keyspaces {
         hash.forEach(fields::put);
         yield fields;
       }
+      case RStream stream -> describe(stream);
       case RSet set -> new HashSet<>(set.members());
       case RSortedSet set -> set.range(0, set.size());
     };

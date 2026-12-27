@@ -5,7 +5,7 @@ high-throughput single-process database works. It is not a drop-in Redis replace
 
 ## Status
 
-Version 1.2. Every numbered milestone in the roadmap is implemented and tested.
+Version 1.3. Every numbered milestone in the roadmap is implemented and tested.
 
 ## Getting started
 
@@ -107,6 +107,7 @@ large values that are written more often than read, as measured below.
 | Hashes | `HSET`, `HMSET`, `HSETNX`, `HGET`, `HMGET`, `HGETALL`, `HKEYS`, `HVALS`, `HDEL`, `HEXISTS`, `HLEN`, `HSTRLEN`, `HINCRBY`, `HINCRBYFLOAT`, `HSCAN` |
 | Sets | `SADD`, `SREM`, `SMEMBERS`, `SISMEMBER`, `SMISMEMBER`, `SMOVE`, `SCARD`, `SPOP`, `SRANDMEMBER`, `SINTER`, `SUNION`, `SDIFF`, `SINTERSTORE`, `SUNIONSTORE`, `SDIFFSTORE`, `SINTERCARD`, `SSCAN` |
 | Sorted sets | `ZADD`, `ZINCRBY`, `ZREM`, `ZSCORE`, `ZMSCORE`, `ZRANK`, `ZREVRANK`, `ZCARD`, `ZCOUNT`, `ZRANGE`, `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREVRANGEBYSCORE`, `ZRANGESTORE`, `ZREMRANGEBYRANK`, `ZREMRANGEBYSCORE`, `ZUNION`, `ZINTER`, `ZDIFF`, `ZUNIONSTORE`, `ZINTERSTORE`, `ZDIFFSTORE`, `ZPOPMIN`, `ZPOPMAX`, `ZSCAN` |
+| Streams | `XADD`, `XLEN`, `XRANGE`, `XREVRANGE`, `XDEL`, `XTRIM`, `XSETID`, `XREAD`, `XGROUP`, `XREADGROUP`, `XACK`, `XPENDING`, `XCLAIM`, `XAUTOCLAIM`, `XINFO` |
 | Keys | `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `KEYS`, `SCAN`, `RANDOMKEY`, `RENAME`, `RENAMENX`, `COPY`, `TOUCH`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `TTL`, `PTTL`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `OBJECT` |
 | Transactions | `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` |
 | Pub/sub | `SUBSCRIBE`, `PSUBSCRIBE`, `UNSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBLISH` |
@@ -121,7 +122,8 @@ that owns all mutable state, so commands never interleave and the keyspace needs
 stands still while a command runs, so no key can expire halfway through it.
 
 Waiting never happens on that thread. A client blocked in `BLPOP` is only an entry in a per-key
-queue that a later write wakes up. A subscriber that falls too far behind is disconnected.
+queue that a later write wakes up. A list serves whoever has waited longest, a stream everyone. A
+subscriber that falls too far behind is disconnected.
 
 ## Modules
 
@@ -157,6 +159,7 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
 | **M15** (done) | Off-heap storage |
 | **M16** (done) | More commands |
 | **M17** (done) | Automatic failover |
+| **M18** (done) | Streams and consumer groups |
 
 ## Design decisions
 
@@ -181,7 +184,7 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
 
 ### Differences from Redis
 
-- No Lua, streams, clustering or per-user access rules.
+- No Lua, clustering or per-user access rules.
 - Replication uses its own protocol, so Redis and Muninn cannot replicate each other. A restarted
   replica always copies everything again.
 - Of `CLIENT`, only `ID`, `GETNAME` and `SETNAME` exist. Notifications cover neither missed nor new
@@ -189,6 +192,7 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
 - One port serves either encrypted or plain connections, not both.
 - Snapshot files use their own format and cannot be exchanged with Redis.
 - `INCRBYFLOAT` is exact, and doubles print in their shortest form.
+- `XINFO STREAM` has no `FULL`, and `XGROUP` and `XINFO` have no `HELP`.
 - `SUBSCRIBE` is refused inside `MULTI`.
 - When the append-only file is first turned on, it starts with the snapshot's data.
 

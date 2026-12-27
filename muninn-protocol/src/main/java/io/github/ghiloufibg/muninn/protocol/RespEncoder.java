@@ -36,6 +36,7 @@ public final class RespEncoder {
         writeHeader('%', map.keysAndValues().size() / 2, map.keysAndValues().size());
         map.keysAndValues().forEach(this::encode);
       }
+      case Resp.KeyedReply keyed -> writeKeyed(keyed.keysAndValues());
       case Resp.SetReply set -> {
         writeHeader('~', set.members().size(), set.members().size());
         set.members().forEach(this::encode);
@@ -48,6 +49,17 @@ public final class RespEncoder {
       case Resp.DoubleReply number -> writeDouble(number.value());
       case Resp.TextReply text -> writeText(text.value());
       case Resp.NullReply missing -> writeNull(missing);
+    }
+  }
+
+  private void writeKeyed(final List<Resp> keysAndValues) {
+    writeHeader('%', keysAndValues.size() / 2, keysAndValues.size() / 2);
+    for (int i = 0; i < keysAndValues.size(); i += 2) {
+      if (!isResp3()) {
+        writeHeader('*', 2, 2);
+      }
+      encode(keysAndValues.get(i));
+      encode(keysAndValues.get(i + 1));
     }
   }
 

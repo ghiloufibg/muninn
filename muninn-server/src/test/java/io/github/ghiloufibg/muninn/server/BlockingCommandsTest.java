@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.server.EngineHarness.Client;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class BlockingCommandsTest {
@@ -12,6 +13,60 @@ class BlockingCommandsTest {
   private final Client pusher = harness.connect();
   private final Client first = harness.connect();
   private final Client second = harness.connect();
+
+  @Test
+  void a_new_entry_reaches_every_waiting_reader() {
+    pusher.run("XADD s 1-1 a 1");
+    first.run("XREAD BLOCK 0 STREAMS s $");
+    second.run("XREAD BLOCK 0 STREAMS other s 0 $");
+    assertThat(first.replies()).isEmpty();
+    pusher.run("XADD s 2-1 a 2");
+    for (final Client reader : List.of(first, second)) {
+      assertThat(reader.replies()).singleElement().asString().contains("2-1").doesNotContain("1-1");
+    }
+  }
+
+  @Test
+  void waiting_consumers_share_new_entries_and_the_log_repeats_who_got_what() {
+    pusher.run("XGROUP CREATE s g $ MKSTREAM");
+    first.run("XREADGROUP GROUP g one COUNT 1 BLOCK 0 STREAMS s >");
+    second.run("XREADGROUP GROUP g two COUNT 1 BLOCK 0 STREAMS s >");
+    pusher.run("XADD s 1-1 a 1");
+    assertThat(first.replies()).singleElement().asString().contains("1-1");
+    assertThat(second.replies()).isEmpty();
+    pusher.run("XADD s 2-1 a 2");
+    assertThat(second.replies()).singleElement().asString().contains("2-1");
+    assertThat(harness.log())
+        .containsExactly(
+            "0 XGROUP CREATE s g $ MKSTREAM",
+            "0 XADD s 1-1 a 1",
+            "0 XGROUPSTATE s g 1-1 1 one 1000 1-1 1000 1",
+            "0 XADD s 2-1 a 2",
+            "0 XGROUPSTATE s g 2-1 2 two 1000 2-1 1000 1");
+  }
+
+  @Test
+  void destroying_a_group_releases_its_waiting_consumers() {
+    pusher.run("XGROUP CREATE s g $ MKSTREAM");
+    first.run("XREADGROUP GROUP g one BLOCK 0 STREAMS s >");
+    pusher.run("XGROUP DESTROY s g");
+    assertThat(first.replies()).singleElement().asString().contains("NOGROUP");
+  }
+
+  @Test
+  void a_reader_and_a_list_client_can_wait_for_the_same_key() {
+    first.run("BLPOP k 0");
+    second.run("XREAD BLOCK 1000 STREAMS k $");
+    pusher.run("XADD k 1-1 a 1");
+    assertThat(first.replies()).isEmpty();
+    assertThat(second.replies()).hasSize(1);
+    pusher.run("DEL k");
+    pusher.run("RPUSH k v");
+    assertThat(first.replies()).containsExactly(popped("k", "v"));
+    second.run("XREAD BLOCK 1000 STREAMS none $");
+    harness.advanceMillis(1_001);
+    assertThat(second.replies()).hasSize(2).last().isInstanceOf(Resp.NullReply.class);
+  }
 
   @Test
   void a_waiting_move_happens_as_soon_as_its_source_is_filled() {

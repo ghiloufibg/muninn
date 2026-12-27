@@ -8,6 +8,7 @@ import io.github.ghiloufibg.muninn.protocol.Resp;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Stream;
@@ -62,9 +63,9 @@ class RedisParityTest {
         }
         final String[] command = parse(line);
         softly
-            .assertThat(normalize(muninn.call(command), ordered))
+            .assertThat(normalize(withoutTimes(line, muninn.call(command)), ordered))
             .as(line)
-            .isEqualTo(normalize(reference.call(command), ordered));
+            .isEqualTo(normalize(withoutTimes(line, reference.call(command)), ordered));
       }
       softly.assertAll();
     }
@@ -88,6 +89,31 @@ class RedisParityTest {
     return Stream.of((line.startsWith("~") ? line.substring(1) : line).split(" "))
         .map(word -> word.equals("\"\"") ? "" : word)
         .toArray(String[]::new);
+  }
+
+  /** How long something has been idle depends on when each server is asked. */
+  private static Resp withoutTimes(final String line, final Resp reply) {
+    if (!(reply instanceof Resp.ArrayReply array)
+        || !line.startsWith("XPENDING") && !line.startsWith("XINFO CONSUMERS")) {
+      return reply;
+    }
+    final int idle = line.startsWith("XPENDING") ? 2 : 5;
+    return new Resp.ArrayReply(
+        array.elements().stream().map(row -> withoutElement(row, idle)).toList());
+  }
+
+  private static Resp withoutElement(final Resp row, final int index) {
+    final List<Resp> elements =
+        switch (row) {
+          case Resp.ArrayReply array -> new ArrayList<>(array.elements());
+          case Resp.MapReply map -> new ArrayList<>(map.keysAndValues());
+          default -> List.of();
+        };
+    if (elements.size() <= index) {
+      return row;
+    }
+    assertThat(elements.remove(index)).isInstanceOf(Resp.IntegerReply.class);
+    return new Resp.ArrayReply(elements);
   }
 
   private static Resp normalize(final Resp reply, final boolean ordered) {

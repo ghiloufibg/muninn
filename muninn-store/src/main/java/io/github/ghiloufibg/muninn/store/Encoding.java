@@ -9,7 +9,8 @@ public enum Encoding {
   QUICKLIST,
   INTSET,
   HASHTABLE,
-  SKIPLIST;
+  SKIPLIST,
+  STREAM;
 
   public String displayName() {
     return name().toLowerCase(Locale.ROOT);

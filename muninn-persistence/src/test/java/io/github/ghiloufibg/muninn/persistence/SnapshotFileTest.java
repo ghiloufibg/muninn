@@ -35,7 +35,7 @@ class SnapshotFileTest {
     final Keyspace loaded = Keyspaces.empty();
     file.load(loaded);
 
-    assertThat(Keyspaces.contents(loaded)).isEqualTo(Keyspaces.contents(original)).hasSize(14);
+    assertThat(Keyspaces.contents(loaded)).isEqualTo(Keyspaces.contents(original)).hasSize(16);
     assertThat(loaded.usedBytes()).isPositive();
   }
 

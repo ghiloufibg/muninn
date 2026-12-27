@@ -11,6 +11,7 @@ import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SetCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SortedSetCommand;
+import io.github.ghiloufibg.muninn.protocol.command.StreamCommand;
 import io.github.ghiloufibg.muninn.protocol.command.StringCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SubscriptionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.TransactionCommand;
@@ -28,6 +29,7 @@ final class CommandDispatcher {
   private final HashCommands hashes;
   private final SetCommands sets;
   private final SortedSetCommands sortedSets;
+  private final StreamCommands streams;
 
   CommandDispatcher(
       final ServerCommands server, final Keyspace keyspace, final Propagation propagation) {
@@ -39,6 +41,7 @@ final class CommandDispatcher {
     this.hashes = new HashCommands(keyspace.encodingLimits(), propagation);
     this.sets = new SetCommands(keyspace, propagation);
     this.sortedSets = new SortedSetCommands(keyspace);
+    this.streams = new StreamCommands(keyspace.clock(), propagation);
   }
 
   /** Logs hold only commands that change data, and none of those need a live server. */
@@ -62,6 +65,7 @@ final class CommandDispatcher {
       case HashCommand hash -> hashes.execute(db, hash);
       case SetCommand set -> sets.execute(db, set);
       case SortedSetCommand sortedSet -> sortedSets.execute(db, sortedSet);
+      case StreamCommand stream -> streams.execute(db, stream);
     };
   }
 

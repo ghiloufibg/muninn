@@ -15,6 +15,10 @@ final class SnapshotFormat {
   static final int TYPE_HASH = 2;
   static final int TYPE_SET = 3;
   static final int TYPE_SORTED_SET = 4;
+  static final int TYPE_STREAM = 5;
+
+  /** Stands for a number that cannot be told. */
+  static final long UNKNOWN = -1;
 
   /** Added to an entry's type when an expiry follows it. */
   static final int EXPIRY_FLAG = 0x40;

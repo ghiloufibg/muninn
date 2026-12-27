@@ -19,6 +19,7 @@ public final class CommandParser {
     HashSyntax.define(table);
     SetSyntax.define(table);
     SortedSetSyntax.define(table);
+    StreamSyntax.define(table);
   }
 
   public Command parse(final List<Bytes> request) {
