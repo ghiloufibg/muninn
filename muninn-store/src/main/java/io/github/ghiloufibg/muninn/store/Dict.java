@@ -14,6 +14,7 @@ public final class Dict<V> {
   private static final int MAX_CAPACITY = 1 << 30;
   private static final int SHRINK_FACTOR = 8;
   private static final int BUCKETS_PER_STEP = 16;
+  private static final long EMPTY_BUCKETS_PER_ENTRY = 10;
 
   public record Entry<V>(Bytes key, V value) {}
 
@@ -105,6 +106,61 @@ public final class Dict<V> {
       chosen = chosen.next;
     }
     return new Entry<>(chosen.key, chosen.value);
+  }
+
+  /**
+   * Visits roughly {@code count} entries and returns the cursor to continue with, or zero at the
+   * end. Entries present from the first call to the last are visited at least once, even if the
+   * table is resized in between. The action must not modify this table.
+   *
+   * <p>The cursor counts through the buckets with its bits reversed. Doubling a table splits each
+   * bucket in two that differ only in a higher bit, so buckets that were visited stay visited.
+   */
+  public long scan(final long cursor, final int count, final BiConsumer<Bytes, V> action) {
+    final long maxBuckets = EMPTY_BUCKETS_PER_ENTRY * count;
+    final int[] visited = new int[1];
+    final BiConsumer<Bytes, V> counting =
+        (key, value) -> {
+          visited[0]++;
+          action.accept(key, value);
+        };
+    long next = cursor;
+    long buckets = 0;
+    do {
+      next = scanBucket(next, counting);
+      buckets++;
+    } while (next != 0 && visited[0] < count && buckets < maxBuckets);
+    return next;
+  }
+
+  private long scanBucket(final long cursor, final BiConsumer<Bytes, V> action) {
+    if (!isRehashing()) {
+      visitChain(table[(int) (cursor & (table.length - 1))], action);
+      return nextCursor(cursor, table.length - 1);
+    }
+    final boolean growing = table.length < target.length;
+    final Node<V>[] small = growing ? table : target;
+    final Node<V>[] large = growing ? target : table;
+    final int smallMask = small.length - 1;
+    final int largeMask = large.length - 1;
+    visitChain(small[(int) (cursor & smallMask)], action);
+    // Covers every bucket of the larger table that the smaller table's bucket corresponds to.
+    long next = cursor;
+    do {
+      visitChain(large[(int) (next & largeMask)], action);
+      next = nextCursor(next, largeMask);
+    } while ((next & (smallMask ^ largeMask)) != 0);
+    return next;
+  }
+
+  private static long nextCursor(final long cursor, final int mask) {
+    return Long.reverse(Long.reverse(cursor | ~(long) mask) + 1);
+  }
+
+  private static <V> void visitChain(final Node<V> head, final BiConsumer<Bytes, V> action) {
+    for (Node<V> node = head; node != null; node = node.next) {
+      action.accept(node.key, node.value);
+    }
   }
 
   /** The action must not modify this table. */
@@ -211,9 +267,7 @@ public final class Dict<V> {
 
   private static <V> void forEachIn(final Node<V>[] buckets, final BiConsumer<Bytes, V> action) {
     for (final Node<V> head : buckets) {
-      for (Node<V> node = head; node != null; node = node.next) {
-        action.accept(node.key, node.value);
-      }
+      visitChain(head, action);
     }
   }
 

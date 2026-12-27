@@ -4,6 +4,7 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
+import io.github.ghiloufibg.muninn.protocol.command.ScanOptions;
 import io.github.ghiloufibg.muninn.protocol.command.SortedSetCommand;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Keyspace;
@@ -24,6 +25,7 @@ final class SortedSetCommands {
 
   Resp execute(final Db db, final SortedSetCommand command) {
     return switch (command) {
+      case SortedSetCommand.Scan scan -> scan(db, scan);
       case SortedSetCommand.Add add -> add(db, add);
       case SortedSetCommand.IncrBy incr -> incrementBy(db, incr);
       case SortedSetCommand.Remove remove -> remove(db, remove);
@@ -188,5 +190,27 @@ final class SortedSetCommands {
 
   private static Optional<RSortedSet> find(final Db db, final Bytes key) {
     return db.find(key, RSortedSet.class);
+  }
+
+  private static Resp scan(final Db db, final SortedSetCommand.Scan command) {
+    final Optional<RSortedSet> found = db.find(command.key(), RSortedSet.class);
+    if (found.isEmpty()) {
+      return KeyCommands.scanReply(0, List.of());
+    }
+    final ScanOptions options = command.options();
+    final List<Bytes> elements = new ArrayList<>();
+    final long next =
+        found
+            .get()
+            .scan(
+                options.cursor(),
+                options.count(),
+                entry -> {
+                  if (options.matches(entry.member())) {
+                    elements.add(entry.member());
+                    elements.add(Bytes.of(Numbers.format(entry.score())));
+                  }
+                });
+    return KeyCommands.scanReply(next, elements);
   }
 }

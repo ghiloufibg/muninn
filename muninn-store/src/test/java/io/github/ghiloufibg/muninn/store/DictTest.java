@@ -3,15 +3,77 @@ package io.github.ghiloufibg.muninn.store;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 class DictTest {
 
   private final Dict<Integer> dict = new Dict<>();
+
+  @Test
+  void a_scan_finds_every_lasting_entry_while_the_table_grows_and_shrinks() {
+    for (final boolean growing : List.of(true, false)) {
+      final Dict<Integer> dict = new Dict<>();
+      final int lasting = 500;
+      final int passing = 20_000;
+      for (int i = 0; i < lasting; i++) {
+        dict.put(Bytes.of("lasting" + i), i);
+      }
+      for (int i = 0; !growing && i < passing; i++) {
+        dict.put(Bytes.of("passing" + i), i);
+      }
+      final int capacityBefore = dict.capacity();
+      final Set<Integer> seen = new HashSet<>();
+      int next = 0;
+      long cursor = 0;
+      do {
+        cursor =
+            dict.scan(
+                cursor,
+                5,
+                (key, value) -> {
+                  if (key.toString().startsWith("lasting")) {
+                    seen.add(value);
+                  }
+                });
+        for (int i = 0; i < 100 && next < passing; i++, next++) {
+          if (growing) {
+            dict.put(Bytes.of("passing" + next), next);
+          } else {
+            dict.remove(Bytes.of("passing" + next));
+          }
+        }
+      } while (cursor != 0);
+
+      assertThat(seen).hasSize(lasting);
+      assertThat(dict.capacity()).isNotEqualTo(capacityBefore);
+    }
+  }
+
+  @Test
+  void a_scan_of_a_stable_table_visits_each_entry_once() {
+    final Dict<Integer> dict = new Dict<>();
+    for (int i = 0; i < 1_000; i++) {
+      dict.put(Bytes.of("key" + i), i);
+    }
+    while (dict.isRehashing()) {
+      dict.get(Bytes.of("key0"));
+    }
+    final List<Integer> visited = new ArrayList<>();
+    long cursor = 0;
+    do {
+      cursor = dict.scan(cursor, 10, (key, value) -> visited.add(value));
+    } while (cursor != 0);
+
+    assertThat(visited).hasSize(1_000).doesNotHaveDuplicates();
+  }
 
   @Test
   void random_operations_match_a_hash_map() {

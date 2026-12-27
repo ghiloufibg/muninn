@@ -13,6 +13,8 @@ public sealed interface KeyCommand extends Command {
 
   record Keys(Bytes pattern) implements KeyCommand {}
 
+  record Scan(ScanOptions options) implements KeyCommand {}
+
   record RandomKey() implements KeyCommand {}
 
   record Rename(Bytes key, Bytes newKey, boolean onlyIfAbsent) implements KeyCommand, ChangesData {}

@@ -35,10 +35,10 @@ Settings can also come from a file with one `name value` per line, passed as the
 |---|---|
 | Strings | `GET`, `GETDEL`, `SET`, `SETEX`, `PSETEX`, `SETNX`, `MGET`, `MSET`, `APPEND`, `STRLEN`, `GETRANGE`, `SETRANGE`, `INCR`, `DECR`, `INCRBY`, `DECRBY`, `INCRBYFLOAT` |
 | Lists | `LPUSH`, `RPUSH`, `LPUSHX`, `RPUSHX`, `LPOP`, `RPOP`, `BLPOP`, `BRPOP`, `LLEN`, `LINDEX`, `LSET`, `LRANGE`, `LTRIM`, `LINSERT`, `LREM` |
-| Hashes | `HSET`, `HSETNX`, `HGET`, `HMGET`, `HGETALL`, `HKEYS`, `HVALS`, `HDEL`, `HEXISTS`, `HLEN`, `HINCRBY` |
-| Sets | `SADD`, `SREM`, `SMEMBERS`, `SISMEMBER`, `SCARD`, `SPOP`, `SRANDMEMBER`, `SINTER`, `SUNION`, `SDIFF` |
-| Sorted sets | `ZADD`, `ZINCRBY`, `ZREM`, `ZSCORE`, `ZRANK`, `ZREVRANK`, `ZCARD`, `ZCOUNT`, `ZRANGE`, `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREVRANGEBYSCORE`, `ZPOPMIN`, `ZPOPMAX` |
-| Keys | `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `KEYS`, `RANDOMKEY`, `RENAME`, `RENAMENX`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `TTL`, `PTTL`, `PERSIST`, `OBJECT` |
+| Hashes | `HSET`, `HSETNX`, `HGET`, `HMGET`, `HGETALL`, `HKEYS`, `HVALS`, `HDEL`, `HEXISTS`, `HLEN`, `HINCRBY`, `HSCAN` |
+| Sets | `SADD`, `SREM`, `SMEMBERS`, `SISMEMBER`, `SCARD`, `SPOP`, `SRANDMEMBER`, `SINTER`, `SUNION`, `SDIFF`, `SSCAN` |
+| Sorted sets | `ZADD`, `ZINCRBY`, `ZREM`, `ZSCORE`, `ZRANK`, `ZREVRANK`, `ZCARD`, `ZCOUNT`, `ZRANGE`, `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREVRANGEBYSCORE`, `ZPOPMIN`, `ZPOPMAX`, `ZSCAN` |
+| Keys | `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `KEYS`, `SCAN`, `RANDOMKEY`, `RENAME`, `RENAMENX`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `TTL`, `PTTL`, `PERSIST`, `OBJECT` |
 | Transactions | `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` |
 | Pub/sub | `SUBSCRIBE`, `PSUBSCRIBE`, `UNSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBLISH` |
 | Server | `PING`, `ECHO`, `QUIT`, `SELECT`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `INFO`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `SHUTDOWN`, `LASTSAVE`, `CONFIG`, `COMMAND` |
@@ -98,7 +98,7 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
 
 ### Differences from Redis
 
-- RESP2 only, and no Lua, streams, clustering, replication, authentication or `SCAN`.
+- RESP2 only, and no Lua, streams, clustering, replication or authentication.
 - Snapshot files use their own format and cannot be exchanged with Redis.
 - `INCRBYFLOAT` is exact, and doubles print in their shortest form.
 - `SUBSCRIBE` is refused inside `MULTI`.
@@ -141,10 +141,12 @@ estimate, which is what `maxmemory` uses. Reproduce with `EncodingMemoryReport`.
 | Hash | listpack | 20 | 19 | hashtable | 127 | 133 |
 | Set of integers | intset | 11 | 11 | hashtable | 78 | 80 |
 | Set of strings | listpack | 6 | 6 | hashtable | 78 | 81 |
-| Sorted set | listpack | 29 | 28 | skiplist | 211 | 199 |
+| Sorted set | listpack | 29 | 28 | skiplist | 132 | 132 |
 
-Compact forms cost 6 to 13 times less than hash tables and skip lists, at the price of linear scans.
-A quicklist stays cheap because each of its nodes is itself a listpack.
+Compact forms cost 5 to 13 times less than hash tables and skip lists, at the price of linear scans.
+A quicklist stays cheap because each of its nodes is itself a listpack. Likewise, each node of a skip
+list holds a sorted block of up to 64 entries, which also halves the time to change a score in a set
+of 100,000, as most of that time goes into waiting for memory once per node.
 
 ### Eviction quality
 

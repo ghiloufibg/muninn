@@ -27,6 +27,13 @@ final class SortedSetSyntax {
   private SortedSetSyntax() {}
 
   static void define(final CommandTable table) {
+    table.define(
+        "ZSCAN",
+        2,
+        UNLIMITED,
+        args ->
+            new SortedSetCommand.Scan(
+                args.get(0), ScanOptions.parse(args.subList(1, args.size()), false)));
     table.define("ZADD", 3, UNLIMITED, SortedSetSyntax::add);
     table.define(
         "ZINCRBY",

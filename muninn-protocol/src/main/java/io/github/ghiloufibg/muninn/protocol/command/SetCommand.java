@@ -28,4 +28,6 @@ public sealed interface SetCommand extends Command {
   record RandomMember(Bytes key, OptionalInt count) implements SetCommand {}
 
   record Combine(Operation operation, List<Bytes> keys) implements SetCommand {}
+
+  record Scan(Bytes key, ScanOptions options) implements SetCommand {}
 }

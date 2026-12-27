@@ -17,6 +17,8 @@ public final class RHash implements RedisValue {
     void forEach(BiConsumer<Bytes, Bytes> action);
 
     long sizeInBytes();
+
+    long scan(long cursor, int count, BiConsumer<Bytes, Bytes> action);
   }
 
   private final EncodingLimits limits;
@@ -58,6 +60,11 @@ public final class RHash implements RedisValue {
 
   public void forEach(final BiConsumer<Bytes, Bytes> action) {
     storage.forEach(action);
+  }
+
+  /** Works like {@link Dict#scan}, except that a compact hash is visited all at once. */
+  public long scan(final long cursor, final int count, final BiConsumer<Bytes, Bytes> action) {
+    return storage.scan(cursor, count, action);
   }
 
   @Override
@@ -145,6 +152,12 @@ public final class RHash implements RedisValue {
     public long sizeInBytes() {
       return pack.sizeInBytes();
     }
+
+    @Override
+    public long scan(final long cursor, final int count, final BiConsumer<Bytes, Bytes> action) {
+      forEach(action);
+      return 0;
+    }
   }
 
   private static final class Table implements Storage {
@@ -179,6 +192,11 @@ public final class RHash implements RedisValue {
     @Override
     public long sizeInBytes() {
       return entries.sizeInBytes();
+    }
+
+    @Override
+    public long scan(final long cursor, final int count, final BiConsumer<Bytes, Bytes> action) {
+      return entries.dict().scan(cursor, count, action);
     }
   }
 }

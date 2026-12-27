@@ -28,4 +28,6 @@ public sealed interface HashCommand extends Command {
   record Length(Bytes key) implements HashCommand {}
 
   record IncrBy(Bytes key, Bytes field, long delta) implements HashCommand, GrowsMemory {}
+
+  record Scan(Bytes key, ScanOptions options) implements HashCommand {}
 }

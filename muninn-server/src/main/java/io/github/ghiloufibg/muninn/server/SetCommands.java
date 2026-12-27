@@ -2,6 +2,7 @@ package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.protocol.Resp;
+import io.github.ghiloufibg.muninn.protocol.command.ScanOptions;
 import io.github.ghiloufibg.muninn.protocol.command.SetCommand;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
@@ -31,6 +32,7 @@ final class SetCommands {
 
   Resp execute(final Db db, final SetCommand command) {
     return switch (command) {
+      case SetCommand.Scan scan -> scan(db, scan);
       case SetCommand.Add add -> add(db, add);
       case SetCommand.Remove remove -> remove(db, remove);
       case SetCommand.Members members -> setReply(members(db, members.key()));
@@ -140,5 +142,26 @@ final class SetCommands {
 
   private static Optional<RSet> find(final Db db, final Bytes key) {
     return db.find(key, RSet.class);
+  }
+
+  private static Resp scan(final Db db, final SetCommand.Scan command) {
+    final Optional<RSet> found = db.find(command.key(), RSet.class);
+    if (found.isEmpty()) {
+      return KeyCommands.scanReply(0, List.of());
+    }
+    final ScanOptions options = command.options();
+    final List<Bytes> elements = new ArrayList<>();
+    final long next =
+        found
+            .get()
+            .scan(
+                options.cursor(),
+                options.count(),
+                member -> {
+                  if (options.matches(member)) {
+                    elements.add(member);
+                  }
+                });
+    return KeyCommands.scanReply(next, elements);
   }
 }

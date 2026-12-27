@@ -20,6 +20,9 @@ public final class RSortedSet implements RedisValue {
 
     void remove(ScoredMember entry);
 
+    /** Changes the score of a member. */
+    void move(ScoredMember from, ScoredMember to);
+
     int size();
 
     int countLeading(Predicate<ScoredMember> condition);
@@ -27,6 +30,11 @@ public final class RSortedSet implements RedisValue {
     void forEach(int from, int to, Consumer<ScoredMember> action);
 
     long sizeInBytes();
+
+    default long scan(final long cursor, final int count, final Consumer<ScoredMember> action) {
+      forEach(0, size(), action);
+      return 0;
+    }
   }
 
   private final EncodingLimits limits;
@@ -50,8 +58,7 @@ public final class RSortedSet implements RedisValue {
     final ScoredMember entry = new ScoredMember(member, score + 0.0);
     if (current != null) {
       if (current != entry.score()) {
-        storage.remove(new ScoredMember(member, current));
-        storage.insert(entry);
+        storage.move(new ScoredMember(member, current), entry);
       }
       return false;
     }
@@ -89,6 +96,11 @@ public final class RSortedSet implements RedisValue {
     final List<ScoredMember> entries = new ArrayList<>(Math.max(0, to - from));
     storage.forEach(from, to, entries::add);
     return entries;
+  }
+
+  /** Works like {@link Dict#scan}, except that a compact set is visited all at once. */
+  public long scan(final long cursor, final int count, final Consumer<ScoredMember> action) {
+    return storage.scan(cursor, count, action);
   }
 
   /** First rank whose score is within the range. */
@@ -155,6 +167,12 @@ public final class RSortedSet implements RedisValue {
     }
 
     @Override
+    public void move(final ScoredMember from, final ScoredMember to) {
+      remove(from);
+      insert(to);
+    }
+
+    @Override
     public int size() {
       return pack.size() / 2;
     }
@@ -195,10 +213,11 @@ public final class RSortedSet implements RedisValue {
   /** Skip list for order plus a hash table for O(1) score lookup. */
   private static final class Indexed implements Storage {
 
-    private static final int SKIP_LIST_NODE = 112;
+    // A share of a block that is about two thirds full, plus the boxed score.
+    private static final int SKIP_LIST_ENTRY = 45;
 
     private final SkipList order;
-    private final DictStorage<Double> scores = new DictStorage<>(score -> SKIP_LIST_NODE);
+    private final DictStorage<Double> scores = new DictStorage<>(score -> SKIP_LIST_ENTRY);
 
     private Indexed(final RandomGenerator random) {
       this.order = new SkipList(random);
@@ -222,6 +241,13 @@ public final class RSortedSet implements RedisValue {
     }
 
     @Override
+    public void move(final ScoredMember from, final ScoredMember to) {
+      order.remove(from);
+      order.insert(to);
+      scores.put(to.member(), to.score());
+    }
+
+    @Override
     public int size() {
       return order.size();
     }
@@ -239,6 +265,13 @@ public final class RSortedSet implements RedisValue {
     @Override
     public long sizeInBytes() {
       return scores.sizeInBytes();
+    }
+
+    @Override
+    public long scan(final long cursor, final int count, final Consumer<ScoredMember> action) {
+      return scores
+          .dict()
+          .scan(cursor, count, (member, score) -> action.accept(new ScoredMember(member, score)));
     }
   }
 }

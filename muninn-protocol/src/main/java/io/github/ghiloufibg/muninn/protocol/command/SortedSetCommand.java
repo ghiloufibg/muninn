@@ -45,4 +45,6 @@ public sealed interface SortedSetCommand extends Command {
 
   record Pop(Bytes key, boolean highest, OptionalInt count)
       implements SortedSetCommand, ChangesData {}
+
+  record Scan(Bytes key, ScanOptions options) implements SortedSetCommand {}
 }

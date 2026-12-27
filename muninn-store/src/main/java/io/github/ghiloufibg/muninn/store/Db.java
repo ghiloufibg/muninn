@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
 /** One numbered database. Confined to the execution thread. */
@@ -194,6 +195,18 @@ public final class Db {
             visitor.visit(key, slot.value, OptionalLong.empty());
           } else if (!isDue(expiry)) {
             visitor.visit(key, slot.value, OptionalLong.of(expiry));
+          }
+        });
+  }
+
+  /** Visits some live keys as described at {@link Dict#scan}. */
+  public long scan(final long cursor, final int count, final BiConsumer<Bytes, RedisValue> action) {
+    return slots.scan(
+        cursor,
+        count,
+        (key, slot) -> {
+          if (!isExpired(key)) {
+            action.accept(key, slot.value);
           }
         });
   }

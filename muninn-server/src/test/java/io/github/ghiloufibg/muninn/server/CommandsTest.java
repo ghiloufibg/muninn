@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.ghiloufibg.muninn.client.MuninnClient;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -24,6 +26,25 @@ class CommandsTest {
   @AfterEach
   void closeServer() {
     fixture.close();
+  }
+
+  @Test
+  void scanning_returns_every_key_in_small_steps() {
+    final int keys = 3_000;
+    for (int i = 0; i < keys; i++) {
+      client.call("SET", "key:" + i, "v");
+    }
+    final Set<Resp> seen = new HashSet<>();
+    String cursor = "0";
+    do {
+      final List<Resp> reply = ((Resp.ArrayReply) client.call("SCAN", cursor)).elements();
+      cursor = ((Resp.BulkString) reply.get(0)).value().toString();
+      final List<Resp> batch = ((Resp.ArrayReply) reply.get(1)).elements();
+      assertThat(batch).hasSizeLessThan(100);
+      seen.addAll(batch);
+    } while (!cursor.equals("0"));
+
+    assertThat(seen).hasSize(keys);
   }
 
   @Test

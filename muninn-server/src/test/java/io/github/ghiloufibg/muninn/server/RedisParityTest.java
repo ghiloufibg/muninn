@@ -77,6 +77,9 @@ class RedisParityTest {
       return reply;
     }
     return new Resp.ArrayReply(
-        array.elements().stream().sorted(Comparator.comparing(Resp::toString)).toList());
+        array.elements().stream()
+            .map(element -> normalize(element, false))
+            .sorted(Comparator.comparing(Resp::toString))
+            .toList());
   }
 }

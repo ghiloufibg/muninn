@@ -11,6 +11,13 @@ final class HashSyntax {
   private HashSyntax() {}
 
   static void define(final CommandTable table) {
+    table.define(
+        "HSCAN",
+        2,
+        UNLIMITED,
+        args ->
+            new HashCommand.Scan(
+                args.get(0), ScanOptions.parse(args.subList(1, args.size()), false)));
     table.define("HSET", 3, UNLIMITED, HashSyntax::set);
     table.define(
         "HSETNX", 3, args -> new HashCommand.SetIfAbsent(args.get(0), args.get(1), args.get(2)));

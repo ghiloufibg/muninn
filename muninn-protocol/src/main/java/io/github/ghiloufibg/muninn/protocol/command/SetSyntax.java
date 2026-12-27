@@ -13,6 +13,13 @@ final class SetSyntax {
 
   static void define(final CommandTable table) {
     table.define(
+        "SSCAN",
+        2,
+        UNLIMITED,
+        args ->
+            new SetCommand.Scan(
+                args.get(0), ScanOptions.parse(args.subList(1, args.size()), false)));
+    table.define(
         "SADD",
         2,
         UNLIMITED,

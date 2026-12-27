@@ -5,8 +5,11 @@ import io.github.ghiloufibg.muninn.core.GlobPattern;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.KeyCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ScanOptions;
 import io.github.ghiloufibg.muninn.store.Db;
 import java.time.InstantSource;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.OptionalLong;
 
 final class KeyCommands {
@@ -32,6 +35,7 @@ final class KeyCommands {
               db.find(type.key()).map(value -> value.type().displayName()).orElse("none"));
       case KeyCommand.Keys keys ->
           Resp.bulkArray(db.keys(GlobPattern.compile(keys.pattern())::matches));
+      case KeyCommand.Scan scan -> scan(db, scan.options());
       case KeyCommand.RandomKey _ -> Resp.bulk(db.randomKey().orElse(null));
       case KeyCommand.Rename rename -> rename(db, rename);
       case KeyCommand.Expire expire -> {
@@ -46,6 +50,27 @@ final class KeyCommands {
               .map(value -> Resp.bulk(value.encoding().displayName()))
               .orElse(Resp.NullReply.BULK);
     };
+  }
+
+  private static Resp scan(final Db db, final ScanOptions options) {
+    final List<Bytes> keys = new ArrayList<>();
+    final long next =
+        db.scan(
+            options.cursor(),
+            options.count(),
+            (key, value) -> {
+              final boolean hasType =
+                  options.type().isEmpty()
+                      || options.type().get().equals(value.type().displayName());
+              if (hasType && options.matches(key)) {
+                keys.add(key);
+              }
+            });
+    return scanReply(next, keys);
+  }
+
+  static Resp scanReply(final long nextCursor, final List<Bytes> elements) {
+    return Resp.array(Resp.bulk(Bytes.of(nextCursor)), Resp.bulkArray(elements));
   }
 
   private long timeToLive(final Db db, final KeyCommand.TimeToLive command) {

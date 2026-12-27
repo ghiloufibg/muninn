@@ -5,6 +5,7 @@ import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.HashCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ScanOptions;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
 import io.github.ghiloufibg.muninn.store.RHash;
@@ -23,6 +24,7 @@ final class HashCommands {
 
   Resp execute(final Db db, final HashCommand command) {
     return switch (command) {
+      case HashCommand.Scan scan -> scan(db, scan);
       case HashCommand.Set set -> set(db, set);
       case HashCommand.SetIfAbsent set -> setIfAbsent(db, set);
       case HashCommand.Get get -> Resp.bulk(read(db, get.key(), get.field()));
@@ -121,5 +123,27 @@ final class HashCommands {
 
   private static Optional<RHash> find(final Db db, final Bytes key) {
     return db.find(key, RHash.class);
+  }
+
+  private static Resp scan(final Db db, final HashCommand.Scan command) {
+    final Optional<RHash> found = db.find(command.key(), RHash.class);
+    if (found.isEmpty()) {
+      return KeyCommands.scanReply(0, List.of());
+    }
+    final ScanOptions options = command.options();
+    final List<Bytes> elements = new ArrayList<>();
+    final long next =
+        found
+            .get()
+            .scan(
+                options.cursor(),
+                options.count(),
+                (field, value) -> {
+                  if (options.matches(field)) {
+                    elements.add(field);
+                    elements.add(value);
+                  }
+                });
+    return KeyCommands.scanReply(next, elements);
   }
 }

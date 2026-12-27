@@ -27,6 +27,11 @@ public final class RSet implements RedisValue {
     Encoding encoding();
 
     long sizeInBytes();
+
+    default long scan(final long cursor, final int count, final Consumer<Bytes> action) {
+      forEach(action);
+      return 0;
+    }
   }
 
   private final EncodingLimits limits;
@@ -64,6 +69,11 @@ public final class RSet implements RedisValue {
 
   public void forEach(final Consumer<Bytes> action) {
     storage.forEach(action);
+  }
+
+  /** Works like {@link Dict#scan}, except that a compact set is visited all at once. */
+  public long scan(final long cursor, final int count, final Consumer<Bytes> action) {
+    return storage.scan(cursor, count, action);
   }
 
   public List<Bytes> members() {
@@ -284,6 +294,11 @@ public final class RSet implements RedisValue {
     @Override
     public long sizeInBytes() {
       return members.sizeInBytes();
+    }
+
+    @Override
+    public long scan(final long cursor, final int count, final Consumer<Bytes> action) {
+      return members.dict().scan(cursor, count, (member, present) -> action.accept(member));
     }
   }
 }

@@ -114,6 +114,7 @@ final class GeneralSyntax {
     table.define("EXISTS", 1, UNLIMITED, KeyCommand.Exists::new);
     table.define("TYPE", 1, args -> new KeyCommand.Type(args.get(0)));
     table.define("KEYS", 1, args -> new KeyCommand.Keys(args.get(0)));
+    table.define("SCAN", 1, UNLIMITED, args -> new KeyCommand.Scan(ScanOptions.parse(args, true)));
     table.define("RANDOMKEY", 0, _ -> new KeyCommand.RandomKey());
     table.define("RENAME", 2, args -> new KeyCommand.Rename(args.get(0), args.get(1), false));
     table.define("RENAMENX", 2, args -> new KeyCommand.Rename(args.get(0), args.get(1), true));
