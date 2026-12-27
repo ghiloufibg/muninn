@@ -2,8 +2,10 @@ package io.github.ghiloufibg.muninn.server;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -15,6 +17,7 @@ final class ExecutionLoop {
 
   private static final Logger LOG = LoggerFactory.getLogger(ExecutionLoop.class);
   private static final int MAX_BATCH = 256;
+  private static final long TICK_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
 
   private final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
   private final CommandEngine engine;
@@ -46,19 +49,28 @@ final class ExecutionLoop {
 
   private void run() {
     final List<Runnable> batch = new ArrayList<>(MAX_BATCH);
+    long nextTick = System.nanoTime() + TICK_NANOS;
     while (running) {
-      try {
-        batch.add(queue.take());
-      } catch (final InterruptedException _) {
-        // Only stop() ends this thread, so that queued writes are never dropped.
-        continue;
-      }
-      queue.drainTo(batch, MAX_BATCH - 1);
+      waitForTask(nextTick - System.nanoTime()).ifPresent(batch::add);
+      queue.drainTo(batch, MAX_BATCH - batch.size());
       batch.forEach(ExecutionLoop::runSafely);
       batch.clear();
       runSafely(engine::endBatch);
+      if (System.nanoTime() - nextTick >= 0) {
+        runSafely(engine::tick);
+        nextTick = System.nanoTime() + TICK_NANOS;
+      }
     }
     runSafely(engine::close);
+  }
+
+  private Optional<Runnable> waitForTask(final long nanos) {
+    try {
+      return Optional.ofNullable(queue.poll(nanos, TimeUnit.NANOSECONDS));
+    } catch (final InterruptedException _) {
+      // Only stop() ends this thread, so that queued writes are never dropped.
+      return Optional.empty();
+    }
   }
 
   private static void runSafely(final Runnable task) {

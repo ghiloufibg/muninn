@@ -1,5 +1,6 @@
 package io.github.ghiloufibg.muninn.store;
 
+import io.github.ghiloufibg.muninn.core.Bytes;
 import java.time.InstantSource;
 import java.util.List;
 import java.util.random.RandomGenerator;
@@ -13,6 +14,8 @@ public final class Keyspace {
   private final RandomGenerator random;
   private final List<Db> databases;
 
+  private RemovalListener removalListener = (_, _, _) -> {};
+  private boolean expirySuspended;
   private long usedBytes;
   private long lastVersion;
   private long mutations;
@@ -56,6 +59,26 @@ public final class Keyspace {
   /** Counts changes requested by commands, so callers can tell whether a command changed data. */
   public long mutations() {
     return mutations;
+  }
+
+  public void onRemoval(final RemovalListener listener) {
+    removalListener = listener;
+  }
+
+  /**
+   * While suspended, expired keys stay visible. Replaying a log needs this: a command logged before
+   * a key expired must still find that key, although its expiry has passed since.
+   */
+  public void suspendExpiry(final boolean suspended) {
+    expirySuspended = suspended;
+  }
+
+  boolean isExpirySuspended() {
+    return expirySuspended;
+  }
+
+  void notifyRemoval(final int database, final Bytes key, final RemovalListener.Reason reason) {
+    removalListener.onRemoval(database, key, reason);
   }
 
   void adjustUsedBytes(final long delta) {

@@ -17,5 +17,11 @@ public sealed interface KeyCommand extends Command {
 
   record Rename(Bytes key, Bytes newKey, boolean onlyIfAbsent) implements KeyCommand {}
 
+  record Expire(Bytes key, ExpiryTime time) implements KeyCommand {}
+
+  record TimeToLive(Bytes key, boolean inMillis) implements KeyCommand {}
+
+  record Persist(Bytes key) implements KeyCommand {}
+
   record ObjectEncoding(Bytes key) implements KeyCommand {}
 }

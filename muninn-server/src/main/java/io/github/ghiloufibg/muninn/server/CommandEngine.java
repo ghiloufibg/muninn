@@ -7,7 +7,10 @@ import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
 import io.github.ghiloufibg.muninn.store.Db;
+import io.github.ghiloufibg.muninn.store.ExpiryCycle;
 import io.github.ghiloufibg.muninn.store.Keyspace;
+import io.github.ghiloufibg.muninn.store.RemovalListener;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -22,20 +25,30 @@ final class CommandEngine {
 
   private static final Logger LOG = LoggerFactory.getLogger(CommandEngine.class);
 
+  private static final Duration EXPIRY_BUDGET = Duration.ofMillis(5);
+  private static final Bytes DEL = Bytes.of("DEL");
+
   /** A parsed command along with the arguments it was parsed from. */
   record Request(Command command, List<Bytes> arguments) {}
 
   private final Keyspace keyspace;
   private final CommandDispatcher dispatcher;
+  private final Propagation propagation = new Propagation();
+  private final MutationLog mutationLog;
+  private final ExpiryCycle expiryCycle;
   private final long startedAt;
   private final Set<Session> sessions = new LinkedHashSet<>();
   private final List<Runnable> deliveries = new ArrayList<>();
   private long processedCommands;
+  private long expiredKeys;
 
-  CommandEngine(final Keyspace keyspace) {
+  CommandEngine(final Keyspace keyspace, final MutationLog mutationLog) {
     this.keyspace = keyspace;
+    this.mutationLog = mutationLog;
+    this.expiryCycle = new ExpiryCycle(keyspace, System::nanoTime);
     this.startedAt = keyspace.clock().millis();
-    this.dispatcher = new CommandDispatcher(keyspace, describeServer());
+    this.dispatcher = new CommandDispatcher(keyspace, describeServer(), propagation);
+    keyspace.onRemoval(this::logRemoval);
   }
 
   void connect(final Session session) {
@@ -53,7 +66,7 @@ final class CommandEngine {
       return;
     }
     processedCommands++;
-    reply(session, execute(session, request));
+    reply(session, executeAndLog(session, request));
     if (request.command() instanceof ConnectionCommand.Quit) {
       disconnect(session);
     }
@@ -79,9 +92,32 @@ final class CommandEngine {
     deliveries.clear();
   }
 
+  /** Periodic work, run between commands. */
+  void tick() {
+    expiryCycle.run(EXPIRY_BUDGET);
+    endBatch();
+  }
+
   void close() {
     List.copyOf(sessions).forEach(this::disconnect);
     endBatch();
+  }
+
+  private Resp executeAndLog(final Session session, final Request request) {
+    final long mutationsBefore = keyspace.mutations();
+    final int database = session.database();
+    final Resp reply = execute(session, request);
+    final List<Bytes> logged = propagation.take(request.arguments());
+    if (keyspace.mutations() != mutationsBefore) {
+      mutationLog.append(database, logged);
+    }
+    return reply;
+  }
+
+  private void logRemoval(
+      final int database, final Bytes key, final RemovalListener.Reason reason) {
+    expiredKeys++;
+    mutationLog.append(database, List.of(DEL, key));
   }
 
   private Resp execute(final Session session, final Request request) {
@@ -112,7 +148,12 @@ final class CommandEngine {
                 "uptime_in_seconds", (keyspace.clock().millis() - startedAt) / 1000));
     info.addSection("clients", () -> fields("connected_clients", sessions.size()));
     info.addSection("memory", () -> fields("used_memory", keyspace.usedBytes()));
-    info.addSection("stats", () -> fields("total_commands_processed", processedCommands));
+    info.addSection(
+        "stats",
+        () ->
+            fields(
+                "total_commands_processed", processedCommands,
+                "expired_keys", expiredKeys));
     info.addSection("keyspace", this::describeKeyspace);
     return info;
   }
@@ -121,7 +162,7 @@ final class CommandEngine {
     final Map<String, Object> fields = new LinkedHashMap<>();
     for (final Db db : keyspace.databases()) {
       if (db.size() > 0) {
-        fields.put("db" + db.index(), "keys=" + db.size());
+        fields.put("db" + db.index(), "keys=" + db.size() + ",expires=" + db.expiryCount());
       }
     }
     return fields;

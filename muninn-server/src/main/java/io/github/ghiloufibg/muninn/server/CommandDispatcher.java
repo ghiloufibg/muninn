@@ -19,19 +19,21 @@ final class CommandDispatcher {
 
   private final Keyspace keyspace;
   private final ServerCommands server;
-  private final KeyCommands keys = new KeyCommands();
-  private final StringCommands strings = new StringCommands();
+  private final KeyCommands keys;
+  private final StringCommands strings;
   private final ListCommands lists;
   private final HashCommands hashes;
   private final SetCommands sets;
   private final SortedSetCommands sortedSets;
 
-  CommandDispatcher(final Keyspace keyspace, final ServerInfo info) {
+  CommandDispatcher(final Keyspace keyspace, final ServerInfo info, final Propagation propagation) {
     this.keyspace = keyspace;
     this.server = new ServerCommands(keyspace, info);
+    this.keys = new KeyCommands(keyspace.clock(), propagation);
+    this.strings = new StringCommands(keyspace.clock(), propagation);
     this.lists = new ListCommands(keyspace.encodingLimits());
     this.hashes = new HashCommands(keyspace.encodingLimits());
-    this.sets = new SetCommands(keyspace);
+    this.sets = new SetCommands(keyspace, propagation);
     this.sortedSets = new SortedSetCommands(keyspace);
   }
 

@@ -54,7 +54,22 @@ final class GeneralSyntax {
     table.define("RANDOMKEY", 0, _ -> new KeyCommand.RandomKey());
     table.define("RENAME", 2, args -> new KeyCommand.Rename(args.get(0), args.get(1), false));
     table.define("RENAMENX", 2, args -> new KeyCommand.Rename(args.get(0), args.get(1), true));
+    table.define(
+        "EXPIRE", 2, args -> expire(args, ExpiryTime.ofSeconds(args.get(1), false, "expire")));
+    table.define(
+        "PEXPIRE", 2, args -> expire(args, ExpiryTime.ofMillis(args.get(1), false, "pexpire")));
+    table.define(
+        "EXPIREAT", 2, args -> expire(args, ExpiryTime.ofSeconds(args.get(1), true, "expireat")));
+    table.define(
+        "PEXPIREAT", 2, args -> expire(args, ExpiryTime.ofMillis(args.get(1), true, "pexpireat")));
+    table.define("TTL", 1, args -> new KeyCommand.TimeToLive(args.get(0), false));
+    table.define("PTTL", 1, args -> new KeyCommand.TimeToLive(args.get(0), true));
+    table.define("PERSIST", 1, args -> new KeyCommand.Persist(args.get(0)));
     table.define("OBJECT", 1, 2, GeneralSyntax::object);
+  }
+
+  private static Command expire(final List<Bytes> args, final ExpiryTime time) {
+    return new KeyCommand.Expire(args.get(0), time);
   }
 
   private static Command object(final List<Bytes> args) {

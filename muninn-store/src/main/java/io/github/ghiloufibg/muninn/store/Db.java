@@ -5,12 +5,15 @@ import io.github.ghiloufibg.muninn.core.exception.MuninnTypeException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.function.Predicate;
 
 /** One numbered database. Confined to the execution thread. */
 public final class Db {
 
   public static final long ABSENT_VERSION = 0;
+
+  private static final int EXPIRY_BYTES = MemoryEstimates.DICT_NODE + MemoryEstimates.OBJECT;
 
   private static final class Slot {
     private RedisValue value;
@@ -21,6 +24,7 @@ public final class Db {
   private final int index;
   private final Keyspace keyspace;
   private final Dict<Slot> slots = new Dict<>();
+  private final Dict<Long> expiries = new Dict<>();
 
   Db(final int index, final Keyspace keyspace) {
     this.index = index;
@@ -56,7 +60,8 @@ public final class Db {
 
   /**
    * Stores a value, or records that a stored value was modified in place. Every write goes through
-   * here so that versions and memory accounting stay correct. Empty collections are removed.
+   * here so that versions and memory accounting stay correct. Empty collections are removed. An
+   * existing expiry is kept.
    */
   public void put(final Bytes key, final RedisValue value) {
     if (value.isEmpty()) {
@@ -92,12 +97,65 @@ public final class Db {
   /** Moves a value to another key, replacing what is there. The source key must exist. */
   public void rename(final Bytes from, final Bytes to) {
     final RedisValue value = find(from).orElseThrow();
+    final OptionalLong expiry = expiryOf(from);
     if (from.equals(to)) {
       return;
     }
     remove(to);
     remove(from);
     put(to, value);
+    expiry.ifPresent(at -> setExpiry(to, at));
+  }
+
+  /**
+   * Makes a key expire at an absolute time in epoch milliseconds, removing it at once if that time
+   * has passed. Returns false if the key does not exist.
+   */
+  public boolean expireAt(final Bytes key, final long epochMillis) {
+    final Slot slot = liveSlot(key);
+    if (slot == null) {
+      return false;
+    }
+    if (isDue(epochMillis)) {
+      return remove(key);
+    }
+    setExpiry(key, epochMillis);
+    slot.version = keyspace.nextVersion();
+    keyspace.recordMutation();
+    return true;
+  }
+
+  /** Returns true if the key existed and had an expiry. */
+  public boolean persist(final Bytes key) {
+    final Slot slot = liveSlot(key);
+    if (slot == null || !clearExpiry(key)) {
+      return false;
+    }
+    slot.version = keyspace.nextVersion();
+    keyspace.recordMutation();
+    return true;
+  }
+
+  public OptionalLong expiryOf(final Bytes key) {
+    final Long expiry = liveSlot(key) == null ? null : expiries.get(key);
+    return expiry == null ? OptionalLong.empty() : OptionalLong.of(expiry);
+  }
+
+  public int expiryCount() {
+    return expiries.size();
+  }
+
+  /** Samples random keys that have an expiry and removes the expired ones, returning how many. */
+  int expireSample(final int sampleSize) {
+    int expired = 0;
+    for (int i = 0; i < sampleSize && !expiries.isEmpty(); i++) {
+      final Dict.Entry<Long> candidate = expiries.randomEntry(keyspace.random());
+      if (isDue(candidate.value())) {
+        expire(candidate.key());
+        expired++;
+      }
+    }
+    return expired;
   }
 
   /** Changes on every write, and is {@link #ABSENT_VERSION} while the key does not exist. */
@@ -110,7 +168,7 @@ public final class Db {
     final List<Bytes> matches = new ArrayList<>();
     slots.forEach(
         (key, slot) -> {
-          if (filter.test(key)) {
+          if (!isExpired(key) && filter.test(key)) {
             matches.add(key);
           }
         });
@@ -118,7 +176,13 @@ public final class Db {
   }
 
   public Optional<Bytes> randomKey() {
-    return Optional.ofNullable(slots.randomEntry(keyspace.random())).map(Dict.Entry::key);
+    while (!slots.isEmpty()) {
+      final Bytes key = slots.randomEntry(keyspace.random()).key();
+      if (liveSlot(key) != null) {
+        return Optional.of(key);
+      }
+    }
+    return Optional.empty();
   }
 
   public void clear() {
@@ -126,15 +190,50 @@ public final class Db {
       return;
     }
     slots.forEach((key, slot) -> keyspace.adjustUsedBytes(-slot.accountedBytes));
+    keyspace.adjustUsedBytes(-(long) expiries.size() * EXPIRY_BYTES);
     slots.clear();
+    expiries.clear();
     keyspace.recordMutation();
   }
 
   private Slot liveSlot(final Bytes key) {
+    if (isExpired(key)) {
+      expire(key);
+      return null;
+    }
     return slots.get(key);
   }
 
+  private boolean isExpired(final Bytes key) {
+    final Long expiry = expiries.isEmpty() ? null : expiries.get(key);
+    return expiry != null && isDue(expiry);
+  }
+
+  private boolean isDue(final long epochMillis) {
+    return !keyspace.isExpirySuspended() && epochMillis <= keyspace.clock().millis();
+  }
+
+  private void expire(final Bytes key) {
+    discard(key);
+    keyspace.notifyRemoval(index, key, RemovalListener.Reason.EXPIRED);
+  }
+
   private void discard(final Bytes key) {
+    clearExpiry(key);
     keyspace.adjustUsedBytes(-slots.remove(key).accountedBytes);
+  }
+
+  private void setExpiry(final Bytes key, final long epochMillis) {
+    if (expiries.put(key, epochMillis) == null) {
+      keyspace.adjustUsedBytes(EXPIRY_BYTES);
+    }
+  }
+
+  private boolean clearExpiry(final Bytes key) {
+    if (expiries.isEmpty() || expiries.remove(key) == null) {
+      return false;
+    }
+    keyspace.adjustUsedBytes(-EXPIRY_BYTES);
+    return true;
   }
 }

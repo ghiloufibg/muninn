@@ -15,13 +15,16 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.random.RandomGenerator;
+import java.util.stream.Stream;
 
 final class SetCommands {
 
   private final EncodingLimits limits;
   private final RandomGenerator random;
+  private final Propagation propagation;
 
-  SetCommands(final Keyspace keyspace) {
+  SetCommands(final Keyspace keyspace, final Propagation propagation) {
+    this.propagation = propagation;
     this.limits = keyspace.encodingLimits();
     this.random = keyspace.random();
   }
@@ -78,6 +81,8 @@ final class SetCommands {
     }
     if (count > 0) {
       db.put(command.key(), set);
+      propagation.replaceWith(
+          "SREM", Stream.concat(Stream.of(command.key()), popped.stream()).toArray(Bytes[]::new));
     }
     return command.count().isPresent() ? setReply(popped) : Resp.bulk(popped.getFirst());
   }

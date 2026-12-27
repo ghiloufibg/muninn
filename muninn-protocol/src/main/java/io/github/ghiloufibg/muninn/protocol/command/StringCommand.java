@@ -3,6 +3,7 @@ package io.github.ghiloufibg.muninn.protocol.command;
 import io.github.ghiloufibg.muninn.core.Bytes;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Optional;
 
 public sealed interface StringCommand extends Command {
 
@@ -18,7 +19,14 @@ public sealed interface StringCommand extends Command {
 
   record GetDel(Bytes key) implements StringCommand {}
 
-  record Set(Bytes key, Bytes value, Condition condition, boolean returnPrevious)
+  /** Without a new expiry the old one is dropped, unless {@code keepExpiry} is set. */
+  record Set(
+      Bytes key,
+      Bytes value,
+      Condition condition,
+      boolean returnPrevious,
+      Optional<ExpiryTime> expiry,
+      boolean keepExpiry)
       implements StringCommand {}
 
   record SetIfAbsent(Bytes key, Bytes value) implements StringCommand {}

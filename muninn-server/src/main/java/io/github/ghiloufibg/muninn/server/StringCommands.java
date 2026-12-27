@@ -11,13 +11,23 @@ import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.RString;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.InstantSource;
 import java.util.Arrays;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 final class StringCommands {
 
   private static final int MAX_STRING_BYTES = 512 * 1024 * 1024;
   private static final int FLOAT_DECIMALS = 17;
+
+  private final InstantSource clock;
+  private final Propagation propagation;
+
+  StringCommands(final InstantSource clock, final Propagation propagation) {
+    this.clock = clock;
+    this.propagation = propagation;
+  }
 
   Resp execute(final Db db, final StringCommand command) {
     return switch (command) {
@@ -38,7 +48,12 @@ final class StringCommands {
       case StringCommand.MultiGet get ->
           new Resp.ArrayReply(get.keys().stream().map(key -> readIfString(db, key)).toList());
       case StringCommand.MultiSet set -> {
-        set.entries().forEach(entry -> db.put(entry.key(), RString.of(entry.value())));
+        set.entries()
+            .forEach(
+                entry -> {
+                  db.put(entry.key(), RString.of(entry.value()));
+                  db.persist(entry.key());
+                });
         yield Resp.OK;
       }
       case StringCommand.Append append -> append(db, append);
@@ -51,18 +66,32 @@ final class StringCommands {
     };
   }
 
-  private static Resp set(final Db db, final StringCommand.Set command) {
+  private Resp set(final Db db, final StringCommand.Set command) {
     final Bytes previous = command.returnPrevious() ? read(db, command.key()).orElse(null) : null;
     final boolean allowed =
         command.condition() == Condition.ALWAYS
             || db.contains(command.key()) == (command.condition() == Condition.IF_PRESENT);
     if (allowed) {
-      db.put(command.key(), RString.of(command.value()));
+      store(db, command);
     }
     if (command.returnPrevious()) {
       return Resp.bulk(previous);
     }
     return allowed ? Resp.OK : Resp.NullReply.BULK;
+  }
+
+  private void store(final Db db, final StringCommand.Set command) {
+    final OptionalLong expiry =
+        command.expiry().stream().mapToLong(time -> time.toEpochMillis(clock.millis())).findFirst();
+    db.put(command.key(), RString.of(command.value()));
+    if (expiry.isPresent()) {
+      final long epochMillis = expiry.getAsLong();
+      db.expireAt(command.key(), epochMillis);
+      propagation.replaceWith(
+          "SET", command.key(), command.value(), Bytes.of("PXAT"), Bytes.of(epochMillis));
+    } else if (!command.keepExpiry()) {
+      db.persist(command.key());
+    }
   }
 
   private static Resp append(final Db db, final StringCommand.Append command) {
@@ -120,7 +149,7 @@ final class StringCommands {
     }
   }
 
-  private static Resp incrementByFloat(final Db db, final StringCommand.IncrByFloat command) {
+  private Resp incrementByFloat(final Db db, final StringCommand.IncrByFloat command) {
     final BigDecimal current =
         read(db, command.key()).map(Arguments::decimal).orElse(BigDecimal.ZERO);
     final BigDecimal sum =
@@ -128,6 +157,7 @@ final class StringCommands {
     // Stripping zeros from a zero with a scale is exact, so "0" never prints as "0.000".
     final Bytes result = Bytes.of(sum.stripTrailingZeros().toPlainString());
     db.put(command.key(), RString.of(result));
+    propagation.replaceWith("SET", command.key(), result, Bytes.of("KEEPTTL"));
     return Resp.bulk(result);
   }
 

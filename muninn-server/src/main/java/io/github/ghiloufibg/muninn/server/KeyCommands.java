@@ -1,12 +1,26 @@
 package io.github.ghiloufibg.muninn.server;
 
+import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.GlobPattern;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.KeyCommand;
 import io.github.ghiloufibg.muninn.store.Db;
+import java.time.InstantSource;
+import java.util.OptionalLong;
 
 final class KeyCommands {
+
+  private static final long KEY_ABSENT = -2;
+  private static final long NO_EXPIRY = -1;
+
+  private final InstantSource clock;
+  private final Propagation propagation;
+
+  KeyCommands(final InstantSource clock, final Propagation propagation) {
+    this.clock = clock;
+    this.propagation = propagation;
+  }
 
   Resp execute(final Db db, final KeyCommand command) {
     return switch (command) {
@@ -20,11 +34,30 @@ final class KeyCommands {
           Resp.bulkArray(db.keys(GlobPattern.compile(keys.pattern())::matches));
       case KeyCommand.RandomKey _ -> Resp.bulk(db.randomKey().orElse(null));
       case KeyCommand.Rename rename -> rename(db, rename);
+      case KeyCommand.Expire expire -> {
+        final long epochMillis = expire.time().toEpochMillis(clock.millis());
+        propagation.replaceWith("PEXPIREAT", expire.key(), Bytes.of(epochMillis));
+        yield Resp.integer(db.expireAt(expire.key(), epochMillis));
+      }
+      case KeyCommand.TimeToLive ttl -> Resp.integer(timeToLive(db, ttl));
+      case KeyCommand.Persist persist -> Resp.integer(db.persist(persist.key()));
       case KeyCommand.ObjectEncoding object ->
           db.find(object.key())
               .map(value -> Resp.bulk(value.encoding().displayName()))
               .orElse(Resp.NullReply.BULK);
     };
+  }
+
+  private long timeToLive(final Db db, final KeyCommand.TimeToLive command) {
+    if (!db.contains(command.key())) {
+      return KEY_ABSENT;
+    }
+    final OptionalLong expiry = db.expiryOf(command.key());
+    if (expiry.isEmpty()) {
+      return NO_EXPIRY;
+    }
+    final long millis = expiry.getAsLong() - clock.millis();
+    return command.inMillis() ? millis : (millis + 500) / 1_000;
   }
 
   private static Resp rename(final Db db, final KeyCommand.Rename command) {

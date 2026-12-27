@@ -7,6 +7,7 @@ import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.protocol.command.StringCommand.Condition;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 final class StringSyntax {
 
@@ -16,6 +17,12 @@ final class StringSyntax {
     table.define("GET", 1, args -> new StringCommand.Get(args.get(0)));
     table.define("GETDEL", 1, args -> new StringCommand.GetDel(args.get(0)));
     table.define("SET", 2, UNLIMITED, StringSyntax::set);
+    table.define(
+        "SETEX", 3, args -> setWithExpiry(args, ExpiryTime.ofSeconds(args.get(1), false, "setex")));
+    table.define(
+        "PSETEX",
+        3,
+        args -> setWithExpiry(args, ExpiryTime.ofMillis(args.get(1), false, "psetex")));
     table.define("SETNX", 2, args -> new StringCommand.SetIfAbsent(args.get(0), args.get(1)));
     table.define("MGET", 1, UNLIMITED, StringCommand.MultiGet::new);
     table.define("MSET", 2, UNLIMITED, StringSyntax::multiSet);
@@ -50,15 +57,51 @@ final class StringSyntax {
   private static Command set(final List<Bytes> args) {
     Condition condition = Condition.ALWAYS;
     boolean returnPrevious = false;
-    for (final Bytes option : args.subList(2, args.size())) {
-      switch (Arguments.keyword(option)) {
+    boolean keepExpiry = false;
+    ExpiryTime expiry = null;
+    for (int i = 2; i < args.size(); i++) {
+      final String option = Arguments.keyword(args.get(i));
+      switch (option) {
         case "NX" -> condition = only(condition, Condition.IF_ABSENT);
         case "XX" -> condition = only(condition, Condition.IF_PRESENT);
         case "GET" -> returnPrevious = true;
+        case "KEEPTTL" -> keepExpiry = true;
+        case "EX", "PX", "EXAT", "PXAT" -> {
+          if (expiry != null || i + 1 == args.size()) {
+            throw Arguments.syntaxError();
+          }
+          expiry = expiry(option, args.get(++i));
+        }
         default -> throw Arguments.syntaxError();
       }
     }
-    return new StringCommand.Set(args.get(0), args.get(1), condition, returnPrevious);
+    if (keepExpiry && expiry != null) {
+      throw Arguments.syntaxError();
+    }
+    return new StringCommand.Set(
+        args.get(0),
+        args.get(1),
+        condition,
+        returnPrevious,
+        Optional.ofNullable(expiry).map(ExpiryTime::requirePositive),
+        keepExpiry);
+  }
+
+  private static ExpiryTime expiry(final String option, final Bytes argument) {
+    final boolean absolute = option.endsWith("AT");
+    return option.startsWith("P")
+        ? ExpiryTime.ofMillis(argument, absolute, "set")
+        : ExpiryTime.ofSeconds(argument, absolute, "set");
+  }
+
+  private static Command setWithExpiry(final List<Bytes> args, final ExpiryTime expiry) {
+    return new StringCommand.Set(
+        args.get(0),
+        args.get(2),
+        Condition.ALWAYS,
+        false,
+        Optional.of(expiry.requirePositive()),
+        false);
   }
 
   private static Condition only(final Condition current, final Condition requested) {

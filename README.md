@@ -44,7 +44,7 @@ commands never interleave and the keyspace needs no locks.
 | **M2** (done) | Collections and encodings |
 | **M3** (done) | RESP2 codec and server |
 | **M4** (done) | Full data-type commands |
-| M5 | Expiration |
+| **M5** (done) | Expiration |
 | M6 | Eviction |
 | M7 | Snapshots |
 | M8 | Append-only file |
