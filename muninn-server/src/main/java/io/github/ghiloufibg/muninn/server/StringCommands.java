@@ -58,7 +58,7 @@ final class StringCommands {
       }
       case StringCommand.Append append -> append(db, append);
       case StringCommand.StrLen strLen ->
-          Resp.integer(read(db, strLen.key()).map(Bytes::length).orElse(0));
+          Resp.integer(db.find(strLen.key(), RString.class).map(RString::length).orElse(0));
       case StringCommand.GetRange range -> range(db, range);
       case StringCommand.SetRange range -> setRange(db, range);
       case StringCommand.IncrBy incr -> incrementBy(db, incr);
@@ -103,10 +103,12 @@ final class StringCommands {
   }
 
   private static Resp range(final Db db, final StringCommand.GetRange command) {
-    final Bytes value = read(db, command.key()).orElse(Bytes.EMPTY);
-    if (command.start() < 0 && command.stop() < 0 && command.start() > command.stop()) {
+    final Optional<RString> found = db.find(command.key(), RString.class);
+    if (found.isEmpty()
+        || command.start() < 0 && command.stop() < 0 && command.start() > command.stop()) {
       return Resp.bulk(Bytes.EMPTY);
     }
+    final RString value = found.get();
     // Unlike in list ranges, a stop before the string is clamped to its first byte.
     final long stop = Math.max(command.stop(), -(long) value.length());
     final IndexRange range = IndexRange.resolve(command.start(), stop, value.length());

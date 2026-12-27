@@ -219,6 +219,7 @@ final class CommandEngine {
     if (!shuttingDown) {
       saveOnClose();
     }
+    keyspace.close();
   }
 
   private void saveOnClose() {
@@ -499,6 +500,8 @@ final class CommandEngine {
         () ->
             fields(
                 "used_memory", keyspace.usedBytes(),
+                "off_heap_used", keyspace.offHeapUsedBytes(),
+                "off_heap_reserved", keyspace.offHeapReservedBytes(),
                 "maxmemory", evictor.maxBytes(),
                 "maxmemory_policy", evictor.policy().displayName()));
     info.addSection(

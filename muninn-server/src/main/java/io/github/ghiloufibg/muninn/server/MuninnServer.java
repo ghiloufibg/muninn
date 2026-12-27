@@ -53,6 +53,9 @@ public final class MuninnServer implements AutoCloseable {
             config.encodingLimits(),
             clock,
             RandomGenerator.of("Xoroshiro128PlusPlus"));
+    if (config.offHeapMinimumLength() > 0) {
+      keyspace.storeOffHeap(config.offHeapMinimumLength());
+    }
     final SnapshotFile snapshotFile = new SnapshotFile(config.snapshotPath());
     final StorageLoader loader = new StorageLoader(keyspace, parser);
     final MutationLog mutationLog;

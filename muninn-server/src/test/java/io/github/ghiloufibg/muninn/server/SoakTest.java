@@ -57,6 +57,7 @@ class SoakTest {
       assertThat(info(client, "pubsub_channels")).isZero();
       assertThat(info(client, "pubsub_patterns")).isZero();
       before = RandomCommands.dump(client);
+      assertThat(before).contains("BulkString");
       final MuninnClient reader = replica.connect();
       ReplicationTest.await(
           () ->
@@ -68,6 +69,7 @@ class SoakTest {
       assertThat(RandomCommands.dump(client)).isEqualTo(before);
       client.call("FLUSHALL");
       assertThat(info(client, "used_memory")).isZero();
+      assertThat(info(client, "off_heap_used")).isZero();
     }
   }
 
@@ -86,6 +88,8 @@ class SoakTest {
         "yes",
         "save",
         "1 100",
+        "off-heap-min-length",
+        "4",
         "maxmemory",
         "100kb",
         "maxmemory-policy",

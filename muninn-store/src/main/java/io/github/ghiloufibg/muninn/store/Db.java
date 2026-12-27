@@ -78,6 +78,8 @@ public final class Db {
       }
       return;
     }
+    // Comes first because it can fail, and then nothing may have changed yet.
+    final RedisValue stored = keyspace.place(value);
     Slot slot = liveSlot(key);
     if (slot == null) {
       slot = new Slot();
@@ -87,10 +89,13 @@ public final class Db {
         MemoryEstimates.DICT_NODE
             + MemoryEstimates.OBJECT
             + MemoryEstimates.of(key)
-            + value.sizeInBytes();
+            + stored.sizeInBytes();
     keyspace.adjustUsedBytes(bytes - slot.accountedBytes);
     slot.accountedBytes = bytes;
-    slot.value = value;
+    if (slot.value != null && slot.value != stored) {
+      slot.value.release();
+    }
+    slot.value = stored;
     slot.version = keyspace.nextVersion();
     slot.lastAccess = keyspace.nextAccessTick();
     keyspace.recordMutation();
@@ -251,7 +256,11 @@ public final class Db {
     if (slots.isEmpty()) {
       return;
     }
-    slots.forEach((key, slot) -> keyspace.adjustUsedBytes(-slot.accountedBytes));
+    slots.forEach(
+        (_, slot) -> {
+          keyspace.adjustUsedBytes(-slot.accountedBytes);
+          slot.value.release();
+        });
     keyspace.adjustUsedBytes(-(long) expiries.size() * EXPIRY_BYTES);
     slots.clear();
     expiries.clear();
@@ -317,7 +326,9 @@ public final class Db {
 
   private void discard(final Bytes key) {
     clearExpiry(key);
-    keyspace.adjustUsedBytes(-slots.remove(key).accountedBytes);
+    final Slot removed = slots.remove(key);
+    keyspace.adjustUsedBytes(-removed.accountedBytes);
+    removed.value.release();
   }
 
   private void setExpiry(final Bytes key, final long epochMillis) {

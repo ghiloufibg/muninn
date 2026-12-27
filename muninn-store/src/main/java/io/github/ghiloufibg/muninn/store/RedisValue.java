@@ -6,9 +6,12 @@ public sealed interface RedisValue permits RString, RList, RHash, RSet, RSortedS
 
   Encoding encoding();
 
-  /** Estimated heap footprint, maintained incrementally so that reading it is O(1). */
+  /** Estimated memory footprint, maintained incrementally so that reading it is O(1). */
   long sizeInBytes();
 
   /** Empty collections do not exist in the keyspace. */
   boolean isEmpty();
+
+  /** Called once the keyspace no longer holds this value, which must not be used afterwards. */
+  default void release() {}
 }

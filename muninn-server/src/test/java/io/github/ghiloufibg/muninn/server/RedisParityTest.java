@@ -29,6 +29,12 @@ class RedisParityTest {
   }
 
   @Test
+  void replies_match_a_real_redis_with_strings_outside_the_heap()
+      throws IOException, InterruptedException {
+    assertParity("off-heap-min-length", "1");
+  }
+
+  @Test
   void replies_match_a_real_redis_in_resp3() throws IOException, InterruptedException {
     assertParity(3);
   }

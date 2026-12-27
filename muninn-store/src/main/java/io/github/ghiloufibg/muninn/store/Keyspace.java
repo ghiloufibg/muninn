@@ -8,13 +8,15 @@ import java.util.random.RandomGenerator;
 import java.util.stream.IntStream;
 
 /** All databases plus the counters they share. Confined to the execution thread. */
-public final class Keyspace {
+public final class Keyspace implements AutoCloseable {
 
   private final EncodingLimits encodingLimits;
   private final InstantSource clock;
   private final RandomGenerator random;
   private final List<Db> databases;
 
+  private final OffHeapMemory offHeap = new OffHeapMemory();
+  private int offHeapMinimumLength = Integer.MAX_VALUE;
   private ChangeListener listener = (_, _, _) -> {};
   private Instant frozenTime;
   private ExpiryMode expiryMode = ExpiryMode.REMOVE;
@@ -75,6 +77,34 @@ public final class Keyspace {
   /** Counts changes requested by commands, so callers can tell whether a command changed data. */
   public long mutations() {
     return mutations;
+  }
+
+  /** Applies to strings of at least this length that are written from here on. */
+  public void storeOffHeap(final int minimumLength) {
+    offHeapMinimumLength = minimumLength;
+  }
+
+  /** Memory outside the heap that stored strings take up. */
+  public long offHeapUsedBytes() {
+    return offHeap.usedBytes();
+  }
+
+  /** Memory outside the heap that was requested from the system. */
+  public long offHeapReservedBytes() {
+    return offHeap.reservedBytes();
+  }
+
+  /** Decides where a value that is about to be stored lives. */
+  RedisValue place(final RedisValue value) {
+    return value instanceof RString string
+        ? string.moveOffHeap(offHeap, offHeapMinimumLength)
+        : value;
+  }
+
+  /** Frees the memory outside the heap. The keyspace must not be used afterwards. */
+  @Override
+  public void close() {
+    offHeap.close();
   }
 
   public void onChange(final ChangeListener newListener) {
