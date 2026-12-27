@@ -7,9 +7,9 @@ public sealed interface HashCommand extends Command {
 
   record FieldValue(Bytes field, Bytes value) {}
 
-  record Set(Bytes key, List<FieldValue> entries) implements HashCommand {}
+  record Set(Bytes key, List<FieldValue> entries) implements HashCommand, GrowsMemory {}
 
-  record SetIfAbsent(Bytes key, Bytes field, Bytes value) implements HashCommand {}
+  record SetIfAbsent(Bytes key, Bytes field, Bytes value) implements HashCommand, GrowsMemory {}
 
   record Get(Bytes key, Bytes field) implements HashCommand {}
 
@@ -27,5 +27,5 @@ public sealed interface HashCommand extends Command {
 
   record Length(Bytes key) implements HashCommand {}
 
-  record IncrBy(Bytes key, Bytes field, long delta) implements HashCommand {}
+  record IncrBy(Bytes key, Bytes field, long delta) implements HashCommand, GrowsMemory {}
 }

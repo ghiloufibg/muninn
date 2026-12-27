@@ -22,9 +22,9 @@ public sealed interface SortedSetCommand extends Command {
   }
 
   record Add(Bytes key, AddOptions options, List<MemberScore> entries)
-      implements SortedSetCommand {}
+      implements SortedSetCommand, GrowsMemory {}
 
-  record IncrBy(Bytes key, double delta, Bytes member) implements SortedSetCommand {}
+  record IncrBy(Bytes key, double delta, Bytes member) implements SortedSetCommand, GrowsMemory {}
 
   record Remove(Bytes key, List<Bytes> members) implements SortedSetCommand {}
 

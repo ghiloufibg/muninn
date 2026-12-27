@@ -42,7 +42,20 @@ final class GeneralSyntax {
         args ->
             new ServerCommand.Info(
                 args.stream().findFirst().map(name -> name.toString().toLowerCase(Locale.ROOT))));
+    table.define("CONFIG", 2, UNLIMITED, GeneralSyntax::config);
     table.define("COMMAND", 0, UNLIMITED, _ -> new ServerCommand.DescribeCommands());
+  }
+
+  private static Command config(final List<Bytes> args) {
+    final String action = Arguments.keyword(args.get(0));
+    if (action.equals("GET")) {
+      return new ServerCommand.ConfigGet(args.subList(1, args.size()));
+    }
+    if (action.equals("SET") && args.size() == 3) {
+      return new ServerCommand.ConfigSet(
+          args.get(1).toString().toLowerCase(Locale.ROOT), args.get(2).toString());
+    }
+    throw new MuninnCommandException("only CONFIG GET and CONFIG SET name value are supported");
   }
 
   private static void defineKeys(final CommandTable table) {

@@ -12,7 +12,7 @@ public sealed interface ListCommand extends Command {
   }
 
   record Push(Bytes key, End end, List<Bytes> values, boolean onlyIfPresent)
-      implements ListCommand {}
+      implements ListCommand, GrowsMemory {}
 
   record Pop(Bytes key, End end, OptionalInt count) implements ListCommand {}
 
@@ -20,13 +20,14 @@ public sealed interface ListCommand extends Command {
 
   record Index(Bytes key, long index) implements ListCommand {}
 
-  record SetIndex(Bytes key, long index, Bytes value) implements ListCommand {}
+  record SetIndex(Bytes key, long index, Bytes value) implements ListCommand, GrowsMemory {}
 
   record Range(Bytes key, long start, long stop) implements ListCommand {}
 
   record Trim(Bytes key, long start, long stop) implements ListCommand {}
 
-  record Insert(Bytes key, boolean before, Bytes pivot, Bytes value) implements ListCommand {}
+  record Insert(Bytes key, boolean before, Bytes pivot, Bytes value)
+      implements ListCommand, GrowsMemory {}
 
   /** Negative counts remove from the tail, and zero removes every match. */
   record Remove(Bytes key, long count, Bytes value) implements ListCommand {}

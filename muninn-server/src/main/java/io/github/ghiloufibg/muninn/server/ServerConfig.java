@@ -4,12 +4,23 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
+import io.github.ghiloufibg.muninn.store.EvictionPolicy;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Startup settings, named after their redis.conf counterparts where one exists. */
 public record ServerConfig(
-    String bind, int port, int databases, int maxBulkBytes, EncodingLimits encodingLimits) {
+    String bind,
+    int port,
+    int databases,
+    int maxBulkBytes,
+    EncodingLimits encodingLimits,
+    long maxMemory,
+    EvictionPolicy evictionPolicy,
+    Map<String, String> settings) {
 
   private static final Map<String, String> DEFAULTS =
       Map.ofEntries(
@@ -19,7 +30,11 @@ public record ServerConfig(
           Map.entry("proto-max-bulk-len", "536870912"),
           Map.entry("compact-max-entries", "128"),
           Map.entry("compact-max-value-bytes", "64"),
-          Map.entry("intset-max-entries", "512"));
+          Map.entry("intset-max-entries", "512"),
+          Map.entry("maxmemory", "0"),
+          Map.entry("maxmemory-policy", "noeviction"));
+
+  private static final Pattern MEMORY_SIZE = Pattern.compile("(\\d{1,15})(|b|kb|mb|gb)");
 
   /** Takes alternating names and values. Anything not named keeps its default. */
   public static ServerConfig of(final String... namesAndValues) {
@@ -46,7 +61,34 @@ public record ServerConfig(
         new EncodingLimits(
             integer(settings, "compact-max-entries", 0, 1 << 20),
             integer(settings, "compact-max-value-bytes", 0, 1 << 20),
-            integer(settings, "intset-max-entries", 0, 1 << 20)));
+            integer(settings, "intset-max-entries", 0, 1 << 20)),
+        parseMemory(settings.get("maxmemory")),
+        parsePolicy(settings.get("maxmemory-policy")),
+        Map.copyOf(settings));
+  }
+
+  static long parseMemory(final String text) {
+    final Matcher matcher = MEMORY_SIZE.matcher(text.toLowerCase(Locale.ROOT));
+    if (!matcher.matches()) {
+      throw new MuninnCommandException("'maxmemory' must be a size such as 1048576 or 100mb");
+    }
+    final int shift =
+        switch (matcher.group(2)) {
+          case "kb" -> 10;
+          case "mb" -> 20;
+          case "gb" -> 30;
+          default -> 0;
+        };
+    final long amount = Long.parseLong(matcher.group(1));
+    if (amount > Long.MAX_VALUE >> shift) {
+      throw new MuninnCommandException("'maxmemory' is too large");
+    }
+    return amount << shift;
+  }
+
+  static EvictionPolicy parsePolicy(final String text) {
+    return EvictionPolicy.parse(text)
+        .orElseThrow(() -> new MuninnCommandException("unknown eviction policy '" + text + "'"));
   }
 
   private static int integer(

@@ -25,6 +25,7 @@ class CommandEngineTest {
   private final CommandEngine engine =
       new CommandEngine(
           new Keyspace(2, EncodingLimits.DEFAULT, () -> Instant.ofEpochMilli(now), new Random(1)),
+          ServerConfig.of(),
           (database, command) -> log.add(database + " " + text(command)));
   private final Session session = new Session(new RecordingChannel());
 
@@ -78,6 +79,36 @@ class CommandEngineTest {
     engine.tick();
 
     assertThat(log).endsWith("0 DEL k");
+  }
+
+  @Test
+  void evictions_are_logged_before_the_write_that_needed_room() {
+    run("SET old x");
+    run("SET recent x");
+    run("GET old");
+    run("CONFIG SET maxmemory-policy allkeys-lru");
+    run("CONFIG SET maxmemory 1");
+    run("SET new x");
+
+    assertThat(log)
+        .containsExactly(
+            "0 SET old x", "0 SET recent x", "0 DEL recent", "0 DEL old", "0 SET new x");
+  }
+
+  @Test
+  void only_growing_commands_fail_when_memory_is_full() {
+    run("SET k v");
+    run("CONFIG SET maxmemory 1");
+
+    run("SET k2 v");
+    assertThat(replies.getLast())
+        .isEqualTo(Resp.error("OOM", "command not allowed when used memory > 'maxmemory'."));
+    run("GET k");
+    assertThat(replies.getLast()).isEqualTo(Resp.bulk("v"));
+    run("DEL k");
+    assertThat(replies.getLast()).isEqualTo(Resp.integer(1));
+    run("SET k2 v");
+    assertThat(replies.getLast()).isEqualTo(Resp.OK);
   }
 
   private void run(final String command) {

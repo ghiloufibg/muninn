@@ -45,7 +45,7 @@ commands never interleave and the keyspace needs no locks.
 | **M3** (done) | RESP2 codec and server |
 | **M4** (done) | Full data-type commands |
 | **M5** (done) | Expiration |
-| M6 | Eviction |
+| **M6** (done) | Eviction |
 | M7 | Snapshots |
 | M8 | Append-only file |
 | M9 | Transactions |
@@ -70,3 +70,19 @@ estimate, which is what `maxmemory` will use. Reproduce with `EncodingMemoryRepo
 
 Compact forms cost 6 to 13 times less than hash tables and skip lists, at the price of linear scans.
 A quicklist stays cheap because each of its nodes is itself a listpack.
+
+### Eviction quality
+
+Hit rate over a million Zipf-distributed reads of 100,000 keys. Reproduce with
+`EvictionQualityReport`.
+
+| Cache size | Exact LRU | Sampled LRU | Random |
+|---|---|---|---|
+| 1% of keys | 50.7% | 50.5% | 46.3% |
+| 5% of keys | 66.5% | 66.3% | 62.5% |
+| 10% of keys | 73.5% | 73.3% | 69.9% |
+| 25% of keys | 82.9% | 82.7% | 80.2% |
+| 50% of keys | 89.4% | 89.3% | 88.2% |
+
+Sampling five keys per eviction and remembering the best sixteen stays within 0.2 points of exact
+LRU, without reordering a list of every key on each read.

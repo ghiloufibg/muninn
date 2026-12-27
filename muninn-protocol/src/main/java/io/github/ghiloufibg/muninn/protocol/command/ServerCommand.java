@@ -1,5 +1,7 @@
 package io.github.ghiloufibg.muninn.protocol.command;
 
+import io.github.ghiloufibg.muninn.core.Bytes;
+import java.util.List;
 import java.util.Optional;
 
 public sealed interface ServerCommand extends Command {
@@ -11,6 +13,10 @@ public sealed interface ServerCommand extends Command {
   record FlushAll() implements ServerCommand {}
 
   record Info(Optional<String> section) implements ServerCommand {}
+
+  record ConfigGet(List<Bytes> patterns) implements ServerCommand {}
+
+  record ConfigSet(String name, String value) implements ServerCommand {}
 
   /** Clients such as redis-cli probe this on connect; Muninn publishes no command table. */
   record DescribeCommands() implements ServerCommand {}

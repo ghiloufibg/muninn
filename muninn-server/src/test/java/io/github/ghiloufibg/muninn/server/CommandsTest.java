@@ -108,4 +108,28 @@ class CommandsTest {
     final String memory = ((Resp.BulkString) client.call("INFO", "memory")).value().toString();
     assertThat(memory).startsWith("# Memory").doesNotContain("connected_clients");
   }
+
+  @Test
+  void config_reads_all_settings_but_updates_only_some() {
+    assertThat(client.call("CONFIG", "GET", "maxmemory"))
+        .isEqualTo(Resp.array(Resp.bulk("maxmemory"), Resp.bulk("0")));
+    assertThat(client.call("CONFIG", "SET", "maxmemory", "100mb")).isEqualTo(Resp.OK);
+    assertThat(client.call("CONFIG", "GET", "maxmem*y"))
+        .isEqualTo(
+            Resp.array(
+                Resp.bulk("maxmemory"),
+                Resp.bulk("100mb"),
+                Resp.bulk("maxmemory-policy"),
+                Resp.bulk("noeviction")));
+
+    for (final String[] invalid :
+        List.of(
+            new String[] {"CONFIG", "SET", "maxmemory", "lots"},
+            new String[] {"CONFIG", "SET", "maxmemory-policy", "lfu"},
+            new String[] {"CONFIG", "SET", "port", "1"},
+            new String[] {"CONFIG", "SET", "nope", "1"})) {
+      assertThat(client.call(invalid)).isInstanceOf(Resp.ErrorReply.class);
+    }
+    assertThat(client.call("INFO", "memory")).asString().contains("maxmemory:104857600");
+  }
 }

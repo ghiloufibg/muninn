@@ -12,7 +12,7 @@ public sealed interface SetCommand extends Command {
     DIFFERENCE
   }
 
-  record Add(Bytes key, List<Bytes> members) implements SetCommand {}
+  record Add(Bytes key, List<Bytes> members) implements SetCommand, GrowsMemory {}
 
   record Remove(Bytes key, List<Bytes> members) implements SetCommand {}
 

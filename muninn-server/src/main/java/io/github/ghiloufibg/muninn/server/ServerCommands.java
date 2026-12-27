@@ -4,13 +4,16 @@ import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Keyspace;
+import java.util.stream.Stream;
 
 final class ServerCommands {
 
   private final Keyspace keyspace;
   private final ServerInfo info;
+  private final ConfigRegistry config;
 
-  ServerCommands(final Keyspace keyspace, final ServerInfo info) {
+  ServerCommands(final Keyspace keyspace, final ServerInfo info, final ConfigRegistry config) {
+    this.config = config;
     this.keyspace = keyspace;
     this.info = info;
   }
@@ -27,6 +30,15 @@ final class ServerCommands {
         yield Resp.OK;
       }
       case ServerCommand.Info request -> Resp.bulk(info.render(request.section()));
+      case ServerCommand.ConfigGet get ->
+          new Resp.MapReply(
+              config.matching(get.patterns()).entrySet().stream()
+                  .flatMap(e -> Stream.of(Resp.bulk(e.getKey()), Resp.bulk(e.getValue())))
+                  .toList());
+      case ServerCommand.ConfigSet set -> {
+        config.update(set.name(), set.value());
+        yield Resp.OK;
+      }
       case ServerCommand.DescribeCommands _ -> Resp.array();
     };
   }

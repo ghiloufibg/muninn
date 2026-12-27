@@ -7,7 +7,8 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 public interface RemovalListener {
 
   enum Reason {
-    EXPIRED
+    EXPIRED,
+    EVICTED
   }
 
   void onRemoval(int database, Bytes key, Reason reason);

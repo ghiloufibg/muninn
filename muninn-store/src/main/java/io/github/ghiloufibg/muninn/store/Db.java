@@ -19,6 +19,7 @@ public final class Db {
     private RedisValue value;
     private long version;
     private long accountedBytes;
+    private long lastAccess;
   }
 
   private final int index;
@@ -44,18 +45,20 @@ public final class Db {
   }
 
   public Optional<RedisValue> find(final Bytes key) {
-    return Optional.ofNullable(liveSlot(key)).map(slot -> slot.value);
-  }
-
-  public <T extends RedisValue> Optional<T> find(final Bytes key, final Class<T> type) {
     final Slot slot = liveSlot(key);
     if (slot == null) {
       return Optional.empty();
     }
-    if (!type.isInstance(slot.value)) {
+    slot.lastAccess = keyspace.nextAccessTick();
+    return Optional.of(slot.value);
+  }
+
+  public <T extends RedisValue> Optional<T> find(final Bytes key, final Class<T> type) {
+    final Optional<RedisValue> value = find(key);
+    if (value.isPresent() && !type.isInstance(value.get())) {
       throw new MuninnTypeException();
     }
-    return Optional.of(type.cast(slot.value));
+    return value.map(type::cast);
   }
 
   /**
@@ -82,6 +85,7 @@ public final class Db {
     slot.accountedBytes = bytes;
     slot.value = value;
     slot.version = keyspace.nextVersion();
+    slot.lastAccess = keyspace.nextAccessTick();
     keyspace.recordMutation();
   }
 
@@ -194,6 +198,35 @@ public final class Db {
     slots.clear();
     expiries.clear();
     keyspace.recordMutation();
+  }
+
+  Optional<Evictor.Candidate> sampleForEviction(final EvictionPolicy policy) {
+    final Bytes key;
+    if (policy == EvictionPolicy.VOLATILE_TTL) {
+      final Dict.Entry<Long> entry = expiries.randomEntry(keyspace.random());
+      key = entry == null ? null : entry.key();
+    } else {
+      key = randomKey().orElse(null);
+    }
+    return Optional.ofNullable(key)
+        .flatMap(chosen -> evictionRank(chosen, policy))
+        .map(rank -> new Evictor.Candidate(this, key, rank));
+  }
+
+  /** Empty if the key no longer exists or the policy does not apply to it. */
+  Optional<Long> evictionRank(final Bytes key, final EvictionPolicy policy) {
+    final Slot slot = liveSlot(key);
+    if (slot == null) {
+      return Optional.empty();
+    }
+    return policy == EvictionPolicy.VOLATILE_TTL
+        ? Optional.ofNullable(expiries.get(key))
+        : Optional.of(slot.lastAccess);
+  }
+
+  void evict(final Bytes key) {
+    discard(key);
+    keyspace.notifyRemoval(index, key, RemovalListener.Reason.EVICTED);
   }
 
   private Slot liveSlot(final Bytes key) {

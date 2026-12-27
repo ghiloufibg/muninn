@@ -6,7 +6,9 @@ import io.github.ghiloufibg.muninn.core.exception.MuninnTypeException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
+import io.github.ghiloufibg.muninn.protocol.command.GrowsMemory;
 import io.github.ghiloufibg.muninn.store.Db;
+import io.github.ghiloufibg.muninn.store.Evictor;
 import io.github.ghiloufibg.muninn.store.ExpiryCycle;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import io.github.ghiloufibg.muninn.store.RemovalListener;
@@ -36,18 +38,24 @@ final class CommandEngine {
   private final Propagation propagation = new Propagation();
   private final MutationLog mutationLog;
   private final ExpiryCycle expiryCycle;
+  private final Evictor evictor;
   private final long startedAt;
   private final Set<Session> sessions = new LinkedHashSet<>();
   private final List<Runnable> deliveries = new ArrayList<>();
   private long processedCommands;
   private long expiredKeys;
+  private long evictedKeys;
 
-  CommandEngine(final Keyspace keyspace, final MutationLog mutationLog) {
+  CommandEngine(final Keyspace keyspace, final ServerConfig config, final MutationLog mutationLog) {
     this.keyspace = keyspace;
     this.mutationLog = mutationLog;
     this.expiryCycle = new ExpiryCycle(keyspace, System::nanoTime);
+    this.evictor = new Evictor(keyspace);
+    evictor.setMaxBytes(config.maxMemory());
+    evictor.setPolicy(config.evictionPolicy());
     this.startedAt = keyspace.clock().millis();
-    this.dispatcher = new CommandDispatcher(keyspace, describeServer(), propagation);
+    this.dispatcher =
+        new CommandDispatcher(keyspace, describeServer(), adjustableConfig(config), propagation);
     keyspace.onRemoval(this::logRemoval);
   }
 
@@ -116,12 +124,19 @@ final class CommandEngine {
 
   private void logRemoval(
       final int database, final Bytes key, final RemovalListener.Reason reason) {
-    expiredKeys++;
+    switch (reason) {
+      case EXPIRED -> expiredKeys++;
+      case EVICTED -> evictedKeys++;
+    }
     mutationLog.append(database, List.of(DEL, key));
   }
 
   private Resp execute(final Session session, final Request request) {
     try {
+      if (!evictor.makeRoom() && request.command() instanceof GrowsMemory) {
+        throw new MuninnCommandException(
+            "OOM", "command not allowed when used memory > 'maxmemory'.");
+      }
       return dispatcher.dispatch(session, request.command());
     } catch (final MuninnCommandException error) {
       return toReply(error);
@@ -137,6 +152,15 @@ final class CommandEngine {
     deliveries.add(() -> session.replies().reply(reply));
   }
 
+  private ConfigRegistry adjustableConfig(final ServerConfig config) {
+    final ConfigRegistry registry = new ConfigRegistry(config.settings());
+    registry.allowUpdates(
+        "maxmemory", value -> evictor.setMaxBytes(ServerConfig.parseMemory(value)));
+    registry.allowUpdates(
+        "maxmemory-policy", value -> evictor.setPolicy(ServerConfig.parsePolicy(value)));
+    return registry;
+  }
+
   private ServerInfo describeServer() {
     final ServerInfo info = new ServerInfo();
     info.addSection(
@@ -147,13 +171,20 @@ final class CommandEngine {
                 "process_id", ProcessHandle.current().pid(),
                 "uptime_in_seconds", (keyspace.clock().millis() - startedAt) / 1000));
     info.addSection("clients", () -> fields("connected_clients", sessions.size()));
-    info.addSection("memory", () -> fields("used_memory", keyspace.usedBytes()));
+    info.addSection(
+        "memory",
+        () ->
+            fields(
+                "used_memory", keyspace.usedBytes(),
+                "maxmemory", evictor.maxBytes(),
+                "maxmemory_policy", evictor.policy().displayName()));
     info.addSection(
         "stats",
         () ->
             fields(
                 "total_commands_processed", processedCommands,
-                "expired_keys", expiredKeys));
+                "expired_keys", expiredKeys,
+                "evicted_keys", evictedKeys));
     info.addSection("keyspace", this::describeKeyspace);
     return info;
   }

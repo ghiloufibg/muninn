@@ -19,6 +19,7 @@ public final class Keyspace {
   private long usedBytes;
   private long lastVersion;
   private long mutations;
+  private long accessTick;
 
   public Keyspace(
       final int databaseCount,
@@ -87,6 +88,11 @@ public final class Keyspace {
 
   long nextVersion() {
     return ++lastVersion;
+  }
+
+  /** A logical clock for LRU: unlike wall time, no two accesses share a value. */
+  long nextAccessTick() {
+    return ++accessTick;
   }
 
   void recordMutation() {

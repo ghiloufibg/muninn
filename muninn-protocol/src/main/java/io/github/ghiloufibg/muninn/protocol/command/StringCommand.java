@@ -27,23 +27,23 @@ public sealed interface StringCommand extends Command {
       boolean returnPrevious,
       Optional<ExpiryTime> expiry,
       boolean keepExpiry)
-      implements StringCommand {}
+      implements StringCommand, GrowsMemory {}
 
-  record SetIfAbsent(Bytes key, Bytes value) implements StringCommand {}
+  record SetIfAbsent(Bytes key, Bytes value) implements StringCommand, GrowsMemory {}
 
   record MultiGet(List<Bytes> keys) implements StringCommand {}
 
-  record MultiSet(List<KeyValue> entries) implements StringCommand {}
+  record MultiSet(List<KeyValue> entries) implements StringCommand, GrowsMemory {}
 
-  record Append(Bytes key, Bytes value) implements StringCommand {}
+  record Append(Bytes key, Bytes value) implements StringCommand, GrowsMemory {}
 
   record StrLen(Bytes key) implements StringCommand {}
 
   record GetRange(Bytes key, long start, long stop) implements StringCommand {}
 
-  record SetRange(Bytes key, int offset, Bytes value) implements StringCommand {}
+  record SetRange(Bytes key, int offset, Bytes value) implements StringCommand, GrowsMemory {}
 
-  record IncrBy(Bytes key, long delta) implements StringCommand {}
+  record IncrBy(Bytes key, long delta) implements StringCommand, GrowsMemory {}
 
-  record IncrByFloat(Bytes key, BigDecimal delta) implements StringCommand {}
+  record IncrByFloat(Bytes key, BigDecimal delta) implements StringCommand, GrowsMemory {}
 }

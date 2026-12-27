@@ -35,6 +35,7 @@ public final class MuninnServer implements AutoCloseable {
                 config.encodingLimits(),
                 clock,
                 RandomGenerator.of("Xoroshiro128PlusPlus")),
+            config,
             (_, _) -> {});
     this.loop = new ExecutionLoop(engine);
     this.serverSocket = new ServerSocket();
