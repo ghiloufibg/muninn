@@ -8,7 +8,7 @@ import java.util.List;
 /** A server on a free port plus the clients opened against it, all closed together. */
 final class ServerFixture implements AutoCloseable {
 
-  private static final Duration TIMEOUT = Duration.ofSeconds(20);
+  static final Duration TIMEOUT = Duration.ofSeconds(20);
 
   private final MuninnServer server;
   private final List<MuninnClient> clients = new ArrayList<>();

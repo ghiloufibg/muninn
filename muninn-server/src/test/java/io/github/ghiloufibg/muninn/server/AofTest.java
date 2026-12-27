@@ -237,7 +237,7 @@ class AofTest {
             AppendOnlyFile.open(full, 0),
             config,
             new AofManager.Executors(Runnable::run, Runnable::run, Runnable::run)),
-        (_, _) -> null,
+        new EngineHarness.NoLinks(),
         System::nanoTime);
   }
 

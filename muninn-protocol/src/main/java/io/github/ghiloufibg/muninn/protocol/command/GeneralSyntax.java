@@ -6,6 +6,8 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.protocol.command.KeyCommand.ExpiryCondition;
+import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand.Address;
+import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand.MemberMessage.Kind;
 import java.time.Duration;
 import java.util.EnumSet;
 import java.util.List;
@@ -13,6 +15,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /** Syntax of the server, transaction, messaging and generic key commands. */
 final class GeneralSyntax {
@@ -68,6 +71,7 @@ final class GeneralSyntax {
 
   private static void defineReplication(final CommandTable table) {
     table.define("WAIT", 2, GeneralSyntax::waitForReplicas);
+    table.define("REPLMEMBER", 7, GeneralSyntax::memberMessage);
     table.define("REPLICAOF", 2, GeneralSyntax::replicaOf);
     table.define("SLAVEOF", 2, GeneralSyntax::replicaOf);
     table.define(
@@ -76,6 +80,25 @@ final class GeneralSyntax {
         args -> new ReplicationCommand.Synchronize(args.get(0), Arguments.integer(args.get(1))));
     table.define(
         "REPLACK", 1, args -> new ReplicationCommand.Acknowledge(Arguments.integer(args.get(0))));
+  }
+
+  private static Command memberMessage(final List<Bytes> args) {
+    final Address sender =
+        Address.parse(args.get(1).toString()).orElseThrow(Arguments::syntaxError);
+    final Kind kind =
+        Stream.of(Kind.values())
+            .filter(each -> each.name().equals(args.get(2).toString()))
+            .findFirst()
+            .orElseThrow(Arguments::syntaxError);
+    return new ReplicationCommand.MemberMessage(
+        args.get(0).toString(),
+        sender,
+        kind,
+        Arguments.integer(args.get(3)),
+        new ReplicationCommand.DataPosition(
+            Arguments.integer(args.get(4)),
+            Arguments.integer(args.get(5)),
+            Arguments.integer(args.get(6)) == 1));
   }
 
   private static Command waitForReplicas(final List<Bytes> args) {
@@ -102,8 +125,7 @@ final class GeneralSyntax {
       return new ReplicationCommand.ReplicaOf(Optional.empty());
     }
     final int port = Arguments.integerBetween(args.get(1), 1, 65_535, "Invalid master port");
-    return new ReplicationCommand.ReplicaOf(
-        Optional.of(new ReplicationCommand.Address(args.get(0).toString(), port)));
+    return new ReplicationCommand.ReplicaOf(Optional.of(new Address(args.get(0).toString(), port)));
   }
 
   private static void defineTransactions(final CommandTable table) {

@@ -64,11 +64,31 @@ tls-replication yes
 tls-ca-cert-file /etc/muninn/ca.crt
 ```
 
-If the primary fails, `REPLICAOF NO ONE` makes a replica accept writes. Nothing does this
-automatically. Replication is asynchronous, so writes acknowledged just before the failure can be
-missing. `WAIT 1 1000` waits up to a second until one replica has everything written so far. After a
-short interruption a replica only fetches what it missed, as long as that still fits in the
-primary's `repl-backlog-size`.
+If the primary fails, `REPLICAOF NO ONE` makes a replica accept writes. Replication is asynchronous,
+so writes acknowledged just before the failure can be missing. `WAIT 1 1000` waits up to a second
+until one replica has everything written so far. After a short interruption a replica only fetches
+what it missed, as long as that still fits in the primary's `repl-backlog-size`.
+
+### Automatic failover
+
+Three or more servers can elect their primary themselves. Give each of them the same list and its
+own entry in it, instead of `replicaof`:
+
+```
+failover-members a.example.com:6379 b.example.com:6379 c.example.com:6379
+failover-self a.example.com:6379
+failover-timeout 5000
+```
+
+- The group works as long as more than half of its members can reach each other. If the primary is
+  gone for `failover-timeout` milliseconds, the others replace it, usually within twice that time.
+- There are never two primaries that accept writes. One that loses contact with the majority refuses
+  them with `NOQUORUM`. `INFO replication` names the current primary as `failover_primary`.
+- The member with the most recent data wins. Writes confirmed with `WAIT` by a majority, counting
+  the primary, survive as long as the members holding them do not restart at the same time.
+- The first election needs every member. If exactly one of them has data, everyone gets that data.
+- Use the same persistence settings everywhere, and never delete a member's `failover-*.muninn` file
+  while the others are running, as it records how that member voted.
 
 ### Notifications and off-heap storage
 
@@ -136,6 +156,7 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
 | **M14** (done) | Replication |
 | **M15** (done) | Off-heap storage |
 | **M16** (done) | More commands |
+| **M17** (done) | Automatic failover |
 
 ## Design decisions
 
@@ -148,6 +169,9 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
 - **Replicas receive that same log.** They repeat it on their own execution thread and never expire
   keys themselves. They hide expired ones and wait for the primary's `DEL`, so the copies cannot
   disagree about when a key went away.
+- **Elections follow Raft, the data does not.** Voting is as strict as in Raft, so there is never a
+  second primary. Copying stays asynchronous, which keeps writes fast, and `WAIT` is there for those
+  that must not be lost.
 - **Off-heap memory is freed explicitly.** A value read after it was freed raises an error instead of
   returning another value's bytes.
 - **Sizes are estimated.** The JVM does not expose the memory of an object graph, so `maxmemory`
@@ -157,7 +181,7 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
 
 ### Differences from Redis
 
-- No Lua, streams, clustering, automatic failover or per-user access rules.
+- No Lua, streams, clustering or per-user access rules.
 - Replication uses its own protocol, so Redis and Muninn cannot replicate each other. A restarted
   replica always copies everything again.
 - Of `CLIENT`, only `ID`, `GETNAME` and `SETNAME` exist. Notifications cover neither missed nor new

@@ -9,6 +9,7 @@ import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ListCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand.Address;
 import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SubscriptionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.TransactionCommand;
@@ -48,6 +49,17 @@ final class CommandEngine {
   /** A parsed command along with the arguments it was parsed from. */
   record Request(Command command, List<Bytes> arguments) {}
 
+  /** How to reach other servers. */
+  interface Links {
+
+    Replication.PrimaryLink openToPrimary(Address primary, Replication replication);
+
+    Failover.Link openToMember(Address member);
+
+    /** Runs what comes back from them. */
+    void onExecutionThread(Runnable task);
+  }
+
   private final Keyspace keyspace;
   private final CommandExecutor executor;
   private final Transactions transactions;
@@ -55,6 +67,7 @@ final class CommandEngine {
   private final KeyspaceNotifier notifier;
   private final ReplicationFeed feed;
   private final Replication replication;
+  private final Optional<Failover> failover;
   private final ConfigRegistry registry;
   private final PubSub pubSub = new PubSub(this::push);
   private final BlockedClients blocked = new BlockedClients();
@@ -77,7 +90,7 @@ final class CommandEngine {
       final ServerConfig config,
       final SnapshotManager snapshots,
       final MutationLog mutationLog,
-      final Replication.LinkFactory links,
+      final Links links,
       final LongSupplier nanoTime) {
     this.nanoTime = nanoTime;
     this.credentials = new Credentials(config.password());
@@ -104,10 +117,64 @@ final class CommandEngine {
             evictor,
             notifier,
             feed);
-    this.replication = new Replication(keyspace, executor, mutationLog, feed, links);
+    this.replication = new Replication(keyspace, executor, mutationLog, feed, links::openToPrimary);
     this.transactions = new Transactions(keyspace, executor);
     keyspace.onChange(this::onChange);
     config.replication().primary().ifPresent(replication::follow);
+    this.failover =
+        config
+            .failover()
+            .map(
+                settings ->
+                    new Failover(
+                        settings,
+                        new ElectedRole(),
+                        links::openToMember,
+                        links::onExecutionThread,
+                        keyspace.random(),
+                        nanoTime));
+    failover.ifPresent(
+        manager -> {
+          replication.manageBy(manager);
+          executor.requireQuorum(manager::mayWrite);
+        });
+  }
+
+  private final class ElectedRole implements Failover.Role {
+
+    @Override
+    public boolean hasData() {
+      return keyspace.databases().stream().anyMatch(db -> db.size() > 0);
+    }
+
+    @Override
+    public long feedOffset() {
+      return feed.offset();
+    }
+
+    @Override
+    public long linkOffset() {
+      return replication.linkOffset();
+    }
+
+    @Override
+    public void becomePrimary() {
+      changeRole(Optional.empty());
+    }
+
+    @Override
+    public void follow(final Address primary) {
+      replication.followElected(primary);
+      recordPrimary(Optional.of(primary));
+      releaseWaiting();
+    }
+
+    @Override
+    public void awaitPrimary() {
+      replication.awaitPrimary();
+      recordPrimary(Optional.empty());
+      releaseWaiting();
+    }
   }
 
   private void onChange(final int database, final Bytes key, final ChangeListener.Change change) {
@@ -219,11 +286,13 @@ final class CommandEngine {
     snapshots.tick();
     mutationLog.tick();
     feed.tick();
+    failover.ifPresent(Failover::tick);
     endBatch();
   }
 
   void close() {
     replication.close();
+    failover.ifPresent(Failover::close);
     List.copyOf(sessions).forEach(this::disconnect);
     endBatch();
     mutationLog.close();
@@ -380,8 +449,21 @@ final class CommandEngine {
     try {
       switch (command) {
         case ReplicationCommand.Synchronize request -> replication.attach(session, request);
-        case ReplicationCommand.ReplicaOf change -> reply(session, changeRole(change.primary()));
+        case ReplicationCommand.ReplicaOf change -> {
+          if (failover.isPresent()) {
+            throw new MuninnCommandException(
+                "REPLICAOF cannot be used, as the failover group elects its primary");
+          }
+          reply(session, changeRole(change.primary()));
+        }
         case ReplicationCommand.Wait wait -> waitForReplicas(session, wait);
+        case ReplicationCommand.MemberMessage message ->
+            reply(
+                session,
+                failover
+                    .orElseThrow(
+                        () -> new MuninnCommandException("this server is in no failover group"))
+                    .receive(message));
         case ReplicationCommand.Acknowledge _ ->
             throw new MuninnCommandException("only replicas may acknowledge");
       }
@@ -405,16 +487,24 @@ final class CommandEngine {
     feed.requestAcknowledgements();
   }
 
-  private Resp changeRole(final Optional<ReplicationCommand.Address> primary) {
+  private Resp changeRole(final Optional<Address> primary) {
     final Resp reply = primary.map(replication::follow).orElseGet(replication::promote);
-    registry.record(
-        "replicaof", primary.map(address -> address.host() + " " + address.port()).orElse(""));
+    recordPrimary(primary);
     if (primary.isPresent()) {
-      // They wait for something that only happens on a primary.
-      blocked.sessions().forEach(waiting -> release(waiting, ROLE_CHANGED));
-      replicaWaiters.all().forEach(waiter -> release(waiter.session(), ROLE_CHANGED));
+      releaseWaiting();
     }
     return reply;
+  }
+
+  private void recordPrimary(final Optional<Address> primary) {
+    registry.record(
+        "replicaof", primary.map(address -> address.host() + " " + address.port()).orElse(""));
+  }
+
+  /** These clients wait for something that only happens on a primary. */
+  private void releaseWaiting() {
+    blocked.sessions().forEach(waiting -> release(waiting, ROLE_CHANGED));
+    replicaWaiters.all().forEach(waiter -> release(waiter.session(), ROLE_CHANGED));
   }
 
   Replication replication() {

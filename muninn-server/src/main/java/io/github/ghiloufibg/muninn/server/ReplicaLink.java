@@ -1,23 +1,18 @@
 package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
-import io.github.ghiloufibg.muninn.core.TlsClient;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnProtocolException;
 import io.github.ghiloufibg.muninn.persistence.CommandLogDecoder;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
-import io.github.ghiloufibg.muninn.protocol.RespEncoder;
 import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand.Address;
-import java.io.BufferedInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -27,7 +22,6 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
-import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -44,7 +38,6 @@ final class ReplicaLink implements Replication.PrimaryLink {
   private static final Duration RECONNECT_DELAY = Duration.ofMillis(20);
   private static final Duration ACKNOWLEDGE_INTERVAL = Duration.ofSeconds(1);
   private static final int READ_BUFFER = 64 * 1024;
-  private static final int MAX_LINE = 1024;
   private static final String NO_HISTORY = "?";
 
   /** What every link of this server shares. */
@@ -55,7 +48,7 @@ final class ReplicaLink implements Replication.PrimaryLink {
   private final Replication replication;
   private final Environment environment;
   private final Thread thread;
-  private volatile Socket socket = new Socket();
+  private volatile ServerConnection connection = new ServerConnection();
   private volatile boolean closed;
   private volatile boolean up;
   private volatile long offset = -1;
@@ -93,9 +86,14 @@ final class ReplicaLink implements Replication.PrimaryLink {
   }
 
   @Override
+  public void reconnect() {
+    disconnect();
+  }
+
+  @Override
   public void close() {
     closed = true;
-    closeSocket();
+    disconnect();
     thread.interrupt();
   }
 
@@ -124,7 +122,7 @@ final class ReplicaLink implements Replication.PrimaryLink {
       historyId = NO_HISTORY;
       report(failure);
     }
-    closeSocket();
+    disconnect();
     final boolean wasUp = up;
     up = false;
     return wasUp;
@@ -132,44 +130,30 @@ final class ReplicaLink implements Replication.PrimaryLink {
 
   private void follow() throws IOException, InterruptedException {
     final ReplicationConfig config = environment.config();
-    socket = new Socket();
+    final ServerConnection primary = new ServerConnection();
+    connection = primary;
     if (closed) {
       return;
     }
-    socket.connect(
-        new InetSocketAddress(address.host(), address.port()), (int) CONNECT_TIMEOUT.toMillis());
-    socket.setTcpNoDelay(true);
-    socket.setSoTimeout((int) config.timeout().toMillis());
-    final Socket secured =
-        config.encrypted()
-            ? TlsClient.encrypt(
-                socket,
-                address.host(),
-                address.port(),
-                TlsClient.trusting(config.trustedCertificates()))
-            : socket;
-    final InputStream input = new BufferedInputStream(secured.getInputStream(), READ_BUFFER);
-    final OutputStream output = secured.getOutputStream();
-    if (!config.password().isEmpty()) {
-      send(output, "AUTH", config.password());
-      readStatus(input);
-    }
-    send(output, "REPLSYNC", historyId, Long.toString(historyId.equals(NO_HISTORY) ? -1 : offset));
+    primary.open(address, config, CONNECT_TIMEOUT, config.timeout());
+    primary.send("REPLSYNC", historyId, Long.toString(historyId.equals(NO_HISTORY) ? -1 : offset));
     final Thread acknowledging =
-        Thread.ofVirtual().name("muninn-replica-ack").start(() -> acknowledge(output));
+        Thread.ofVirtual().name("muninn-replica-ack").start(() -> acknowledge(primary));
     try {
-      synchronize(input);
+      synchronize(primary);
+      onExecutionThread(() -> replication.inSync(this));
       up = true;
       lastProblem = "";
       LOG.info("In sync with the primary at {}", address);
-      applyStream(input, output);
+      applyStream(primary);
     } finally {
       acknowledging.interrupt();
     }
   }
 
-  private void synchronize(final InputStream input) throws IOException, InterruptedException {
-    final String[] answer = readStatus(input).split(" ");
+  private void synchronize(final ServerConnection primary)
+      throws IOException, InterruptedException {
+    final String[] answer = primary.readStatus().split(" ");
     if (answer[0].equals("CONTINUE")) {
       return;
     }
@@ -178,7 +162,7 @@ final class ReplicaLink implements Replication.PrimaryLink {
     }
     final Path file = Files.createTempFile(environment.directory(), "sync-", ".muninn");
     try {
-      receive(input, parse(answer[3]), file);
+      receive(primary.input(), parse(answer[3]), file);
       onExecutionThread(() -> replication.load(this, new SnapshotFile(file), answer[1]));
     } finally {
       Files.deleteIfExists(file);
@@ -203,9 +187,10 @@ final class ReplicaLink implements Replication.PrimaryLink {
     }
   }
 
-  private void applyStream(final InputStream input, final OutputStream output)
+  private void applyStream(final ServerConnection primary)
       throws IOException, InterruptedException {
     final CommandLogDecoder decoder = new CommandLogDecoder();
+    final InputStream input = primary.input();
     final long start = offset;
     final byte[] buffer = new byte[READ_BUFFER];
     int count = input.read(buffer);
@@ -221,7 +206,7 @@ final class ReplicaLink implements Replication.PrimaryLink {
         onExecutionThread(() -> replication.apply(this, groups));
         offset = start + decoder.completeBytes();
         if (groups.stream().flatMap(List::stream).anyMatch(ReplicaLink::isPing)) {
-          sendAcknowledgement(output);
+          sendAcknowledgement(primary);
         }
       }
       count = input.read(buffer);
@@ -241,55 +226,27 @@ final class ReplicaLink implements Replication.PrimaryLink {
     }
   }
 
-  private void acknowledge(final OutputStream output) {
+  private void acknowledge(final ServerConnection primary) {
     try {
       while (true) {
-        sendAcknowledgement(output);
+        sendAcknowledgement(primary);
         Thread.sleep(ACKNOWLEDGE_INTERVAL);
       }
     } catch (final IOException _) {
       // The reading side notices too, and reconnects.
-      closeSocket();
+      disconnect();
     } catch (final InterruptedException _) {
       Thread.currentThread().interrupt();
     }
   }
 
   /** An offset means nothing to the primary before both sides agree on the history. */
-  private void sendAcknowledgement(final OutputStream output) throws IOException {
-    synchronized (output) {
-      send(output, "REPLACK", Long.toString(up ? offset : 0));
-    }
+  private void sendAcknowledgement(final ServerConnection primary) throws IOException {
+    primary.send("REPLACK", Long.toString(up ? offset : 0));
   }
 
   private static boolean isPing(final CommandEngine.Request request) {
     return request.command() instanceof ConnectionCommand.Ping;
-  }
-
-  private static void send(final OutputStream output, final String... command) throws IOException {
-    final RespEncoder encoder = new RespEncoder();
-    encoder.encodeRequest(Stream.of(command).map(Bytes::of).toList());
-    encoder.drainTo(output);
-  }
-
-  private static String readStatus(final InputStream input) throws IOException {
-    final StringBuilder line = new StringBuilder();
-    int next = input.read();
-    while (next != '\n') {
-      if (next < 0) {
-        throw new EOFException("the primary closed the connection");
-      }
-      if (line.length() == MAX_LINE) {
-        throw new MuninnProtocolException("the primary does not speak Muninn's protocol");
-      }
-      line.append((char) next);
-      next = input.read();
-    }
-    final String text = line.toString().strip();
-    if (!text.startsWith("+")) {
-      throw new MuninnProtocolException("the primary answered: " + text);
-    }
-    return text.substring(1);
   }
 
   private static long parse(final String number) {
@@ -309,9 +266,9 @@ final class ReplicaLink implements Replication.PrimaryLink {
     }
   }
 
-  private void closeSocket() {
+  private void disconnect() {
     try {
-      socket.close();
+      connection.close();
     } catch (final IOException failure) {
       LOG.debug("Closing the link failed: {}", failure.getMessage());
     }

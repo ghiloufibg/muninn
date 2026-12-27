@@ -1,6 +1,7 @@
 package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
+import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnProtocolException;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.Resp;
@@ -32,6 +33,9 @@ final class Replication {
     /** How much of the primary's history has been applied, or -1 before the first full copy. */
     long offset();
 
+    /** Starts over with a new connection, keeping the data. Must not block. */
+    void reconnect();
+
     /** Must not block. */
     void close();
   }
@@ -47,6 +51,8 @@ final class Replication {
   private final ReplicationFeed feed;
   private final LinkFactory links;
   private Optional<PrimaryLink> link = Optional.empty();
+  private Optional<Failover> failover = Optional.empty();
+  private boolean replica;
   private Session primary = new Session(NullReplyChannel.INSTANCE);
 
   Replication(
@@ -63,7 +69,34 @@ final class Replication {
   }
 
   boolean isReplica() {
-    return link.isPresent();
+    return replica;
+  }
+
+  /** Hands the decision about this server's role over to elections. */
+  void manageBy(final Failover manager) {
+    failover = Optional.of(manager);
+  }
+
+  /** Keeps the data, but neither changes it nor follows anyone yet. */
+  void awaitPrimary() {
+    close();
+    link = Optional.empty();
+    becomeReplica();
+  }
+
+  /** Follows a newly elected primary, even if it is the same server as before. */
+  void followElected(final Address address) {
+    if (link.isPresent() && link.get().address().equals(address)) {
+      link.get().reconnect();
+    } else {
+      follow(address);
+    }
+  }
+
+  private void becomeReplica() {
+    replica = true;
+    executor.setReadOnly(true);
+    keyspace.setExpiryMode(ExpiryMode.HIDE);
   }
 
   Resp follow(final Address address) {
@@ -71,8 +104,7 @@ final class Replication {
       return new Resp.SimpleString("OK Already connected to specified master");
     }
     close();
-    executor.setReadOnly(true);
-    keyspace.setExpiryMode(ExpiryMode.HIDE);
+    becomeReplica();
     link = Optional.of(links.open(address, this));
     LOG.info("Following the primary at {}", address);
     return Resp.OK;
@@ -82,6 +114,7 @@ final class Replication {
     if (isReplica()) {
       close();
       link = Optional.empty();
+      replica = false;
       executor.setReadOnly(false);
       keyspace.setExpiryMode(ExpiryMode.REMOVE);
       LOG.info("No longer following a primary, and accepting writes");
@@ -90,6 +123,9 @@ final class Replication {
   }
 
   void attach(final Session session, final ReplicationCommand.Synchronize request) {
+    if (failover.isPresent() && !failover.get().isLeading()) {
+      throw new MuninnCommandException("NOMASTERLINK", "this server is not the primary");
+    }
     if (link.isPresent() && link.get().offset() < 0) {
       throw new MuninnCommandException(
           "NOMASTERLINK", "this server has not copied the data of its own primary yet");
@@ -107,12 +143,27 @@ final class Replication {
     keyspace.setExpiryMode(ExpiryMode.IGNORE);
     try {
       executor.withoutEvents(() -> snapshot.replace(keyspace));
+    } catch (final MuninnPersistenceException failure) {
+      if (keyspace.databases().stream().allMatch(db -> db.size() == 0)) {
+        failover.ifPresent(Failover::lostData);
+      }
+      throw failure;
     } finally {
       keyspace.setExpiryMode(ExpiryMode.HIDE);
       feed.startNewHistory();
     }
     mutationLog.startOver();
     primary = new Session(NullReplyChannel.INSTANCE);
+  }
+
+  /** From now on every change arrives, on top of data that is complete. */
+  void inSync(final PrimaryLink source) {
+    requireCurrent(source);
+    failover.ifPresent(manager -> manager.inSyncWith(source.address()));
+  }
+
+  long linkOffset() {
+    return link.map(PrimaryLink::offset).orElse(-1L);
   }
 
   /** Repeats what the primary did. Commands in one group take effect together. */
@@ -133,6 +184,9 @@ final class Replication {
   Map<String, Object> describe() {
     final Map<String, Object> fields = new LinkedHashMap<>();
     fields.put("role", isReplica() ? "slave" : "master");
+    if (replica && link.isEmpty()) {
+      fields.put("master_link_status", "down");
+    }
     link.ifPresent(
         current -> {
           fields.put("master_host", current.address().host());
@@ -141,6 +195,7 @@ final class Replication {
           fields.put("slave_repl_offset", current.offset());
           fields.put("slave_read_only", 1);
         });
+    failover.ifPresent(manager -> fields.putAll(manager.describe()));
     fields.putAll(feed.describe());
     return fields;
   }

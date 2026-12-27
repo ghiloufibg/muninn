@@ -3,7 +3,7 @@ package io.github.ghiloufibg.muninn.server;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.RespLimits;
 import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
-import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand.Address;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -69,7 +69,7 @@ public final class MuninnServer implements AutoCloseable {
         new SnapshotManager(keyspace, snapshotFile, config.savePoints(), background, loop::submit);
     this.engine =
         new CommandEngine(
-            keyspace, config, snapshots, mutationLog, this::openLink, System::nanoTime);
+            keyspace, config, snapshots, mutationLog, new ServerLinks(), System::nanoTime);
     this.serverSocket = new ServerSocket();
   }
 
@@ -97,13 +97,28 @@ public final class MuninnServer implements AutoCloseable {
         new AofManager.Executors(background, syncing, loop::submit));
   }
 
-  private Replication.PrimaryLink openLink(
-      final ReplicationCommand.Address primary, final Replication replication) {
-    return ReplicaLink.open(
-        primary,
-        replication,
-        new ReplicaLink.Environment(
-            config.replication(), config.snapshotPath().getParent(), parser, loop::submit));
+  private final class ServerLinks implements CommandEngine.Links {
+
+    @Override
+    public Replication.PrimaryLink openToPrimary(
+        final Address primary, final Replication replication) {
+      return ReplicaLink.open(
+          primary,
+          replication,
+          new ReplicaLink.Environment(
+              config.replication(), config.snapshotPath().getParent(), parser, loop::submit));
+    }
+
+    @Override
+    public Failover.Link openToMember(final Address member) {
+      return MemberLink.open(
+          member, config.replication(), config.failover().orElseThrow().timeout());
+    }
+
+    @Override
+    public void onExecutionThread(final Runnable task) {
+      loop.submit(task);
+    }
   }
 
   public int port() {

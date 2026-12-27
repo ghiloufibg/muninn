@@ -4,7 +4,7 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.persistence.FsyncPolicy;
-import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand.Address;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
 import io.github.ghiloufibg.muninn.store.EvictionPolicy;
 import java.nio.file.Files;
@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /** Startup settings, named after their redis.conf counterparts where one exists. */
 public record ServerConfig(
@@ -40,6 +41,7 @@ public record ServerConfig(
     Optional<Path> tlsKeystore,
     String tlsKeystorePassword,
     ReplicationConfig replication,
+    Optional<FailoverConfig> failover,
     Map<String, String> settings) {
 
   private static final String TLS_KEYSTORE_PASSWORD = "tls-keystore-password";
@@ -74,6 +76,9 @@ public record ServerConfig(
           Map.entry("repl-backlog-size", "1mb"),
           Map.entry("repl-timeout", "60"),
           Map.entry("replica-output-limit", "256mb"),
+          Map.entry("failover-members", ""),
+          Map.entry("failover-self", ""),
+          Map.entry("failover-timeout", "5000"),
           Map.entry("appendonly", "no"),
           Map.entry("appendfilename", "appendonly.aof"),
           Map.entry("appendfsync", "everysec"),
@@ -124,6 +129,7 @@ public record ServerConfig(
         optional(settings, "tls-keystore").map(Path::of),
         settings.get(TLS_KEYSTORE_PASSWORD),
         replication(settings),
+        failover(settings),
         withoutSecrets(settings));
   }
 
@@ -142,13 +148,40 @@ public record ServerConfig(
         parseMemory(settings.get("replica-output-limit")));
   }
 
-  private static ReplicationCommand.Address parseAddress(final String text) {
+  private static Optional<FailoverConfig> failover(final Map<String, String> settings) {
+    final Optional<String> members = optional(settings, "failover-members");
+    if (members.isEmpty()) {
+      return Optional.empty();
+    }
+    if (!settings.get("replicaof").isEmpty()) {
+      throw new MuninnCommandException("'replicaof' cannot be combined with 'failover-members'");
+    }
+    final Address self = parseMember(settings.get("failover-self"));
+    // Servers on one machine may share a directory, but never a ballot.
+    final Path ballot = directory(settings).resolve("failover-" + self.port() + ".muninn");
+    return Optional.of(
+        new FailoverConfig(
+            self,
+            Stream.of(members.get().split(" +")).map(ServerConfig::parseMember).toList(),
+            Duration.ofMillis(integer(settings, "failover-timeout", 500, 600_000)),
+            ballot));
+  }
+
+  private static Address parseMember(final String text) {
+    return Address.parse(text)
+        .orElseThrow(
+            () ->
+                new MuninnCommandException(
+                    "'" + text + "' in the failover settings is not a host:port"));
+  }
+
+  private static Address parseAddress(final String text) {
     final String[] parts = text.split(" ");
     final long port = parts.length == 2 ? Numbers.parseLong(Bytes.of(parts[1])).orElse(0) : 0;
     if (port < 1 || port > 65_535) {
       throw new MuninnCommandException("'replicaof' must be a host and a port");
     }
-    return new ReplicationCommand.Address(parts[0], (int) port);
+    return new Address(parts[0], (int) port);
   }
 
   private static Optional<String> optional(final Map<String, String> settings, final String name) {
@@ -164,15 +197,19 @@ public record ServerConfig(
   }
 
   private static Path fileIn(final Map<String, String> settings, final String nameSetting) {
-    final Path directory = Path.of(settings.get("dir")).toAbsolutePath().normalize();
-    if (!Files.isDirectory(directory)) {
-      throw new MuninnCommandException("'dir' is not a directory: " + directory);
-    }
     final String name = settings.get(nameSetting);
     if (name.isBlank() || !Path.of(name).getFileName().toString().equals(name)) {
       throw new MuninnCommandException("'" + nameSetting + "' must be a plain file name");
     }
-    return directory.resolve(name);
+    return directory(settings).resolve(name);
+  }
+
+  private static Path directory(final Map<String, String> settings) {
+    final Path directory = Path.of(settings.get("dir")).toAbsolutePath().normalize();
+    if (!Files.isDirectory(directory)) {
+      throw new MuninnCommandException("'dir' is not a directory: " + directory);
+    }
+    return directory;
   }
 
   private static boolean yesOrNo(final Map<String, String> settings, final String name) {

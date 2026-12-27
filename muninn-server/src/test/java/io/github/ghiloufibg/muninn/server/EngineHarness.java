@@ -6,6 +6,7 @@ import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.ProtocolVersion;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
+import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand.Address;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import java.nio.file.Path;
@@ -38,10 +39,27 @@ final class EngineHarness {
               Runnable::run,
               Runnable::run),
           new RecordingLog(),
-          (_, _) -> {
-            throw new UnsupportedOperationException("no network here");
-          },
+          new NoLinks(),
           () -> now * 1_000_000);
+
+  static final class NoLinks implements CommandEngine.Links {
+
+    @Override
+    public Replication.PrimaryLink openToPrimary(
+        final Address primary, final Replication replication) {
+      throw new UnsupportedOperationException("no network here");
+    }
+
+    @Override
+    public Failover.Link openToMember(final Address member) {
+      throw new UnsupportedOperationException("no network here");
+    }
+
+    @Override
+    public void onExecutionThread(final Runnable task) {
+      task.run();
+    }
+  }
 
   Client connect() {
     final Client client = new Client();

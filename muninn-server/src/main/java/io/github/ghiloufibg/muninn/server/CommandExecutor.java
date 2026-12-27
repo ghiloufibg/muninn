@@ -16,6 +16,7 @@ import io.github.ghiloufibg.muninn.store.Evictor;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,6 +38,7 @@ final class CommandExecutor {
   private final ReplicationFeed feed;
 
   private boolean readOnly;
+  private BooleanSupplier hasQuorum = () -> true;
   private boolean groupingLog;
   private boolean groupStarted;
   private long expiredKeys;
@@ -145,6 +147,11 @@ final class CommandExecutor {
     return Resp.error(error.code(), error.getMessage());
   }
 
+  /** Asked before every change made for a client. */
+  void requireQuorum(final BooleanSupplier quorum) {
+    hasQuorum = quorum;
+  }
+
   private int countUpToDateReplicas() {
     if (readOnly) {
       throw new MuninnCommandException("WAIT cannot be used with replica instances.");
@@ -159,6 +166,11 @@ final class CommandExecutor {
             "READONLY", "You can't write against a read only replica.");
       }
       return;
+    }
+    if (requests.stream().anyMatch(request -> request.command() instanceof ChangesData)
+        && !hasQuorum.getAsBoolean()) {
+      throw new MuninnCommandException(
+          "NOQUORUM", "Writes are refused until a majority of the servers can be reached.");
     }
     if (!evictor.makeRoom()
         && requests.stream().anyMatch(request -> request.command() instanceof GrowsMemory)) {
