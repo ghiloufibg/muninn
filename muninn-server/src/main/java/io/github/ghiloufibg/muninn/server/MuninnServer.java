@@ -1,5 +1,6 @@
 package io.github.ghiloufibg.muninn.server;
 
+import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.RespLimits;
 import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
 import io.github.ghiloufibg.muninn.store.Keyspace;
@@ -9,6 +10,8 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.InstantSource;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.random.RandomGenerator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,22 +25,28 @@ public final class MuninnServer implements AutoCloseable {
   private final RespLimits limits;
   private final CommandParser parser = new CommandParser();
   private final CommandEngine engine;
-  private final ExecutionLoop loop;
+  private final ExecutionLoop loop = new ExecutionLoop();
+  private final ExecutorService background =
+      Executors.newSingleThreadExecutor(Thread.ofPlatform().name("muninn-background").factory());
   private final ServerSocket serverSocket;
 
   private MuninnServer(final ServerConfig config, final InstantSource clock) throws IOException {
     this.config = config;
     this.limits = RespLimits.withMaxBulk(config.maxBulkBytes());
-    this.engine =
-        new CommandEngine(
-            new Keyspace(
-                config.databases(),
-                config.encodingLimits(),
-                clock,
-                RandomGenerator.of("Xoroshiro128PlusPlus")),
-            config,
-            (_, _) -> {});
-    this.loop = new ExecutionLoop(engine);
+    final Keyspace keyspace =
+        new Keyspace(
+            config.databases(),
+            config.encodingLimits(),
+            clock,
+            RandomGenerator.of("Xoroshiro128PlusPlus"));
+    final SnapshotFile snapshotFile = new SnapshotFile(config.snapshotPath());
+    if (snapshotFile.exists()) {
+      snapshotFile.load(keyspace);
+      LOG.info("Loaded snapshot {}", config.snapshotPath());
+    }
+    final SnapshotManager snapshots =
+        new SnapshotManager(keyspace, snapshotFile, config.savePoints(), background, loop::submit);
+    this.engine = new CommandEngine(keyspace, config, snapshots, (_, _) -> {});
     this.serverSocket = new ServerSocket();
   }
 
@@ -68,12 +77,13 @@ public final class MuninnServer implements AutoCloseable {
       LOG.warn("Could not close the server socket", failure);
     }
     loop.stop();
+    background.close();
   }
 
   private void open() throws IOException {
     serverSocket.setReuseAddress(true);
     serverSocket.bind(new InetSocketAddress(config.bind(), config.port()), BACKLOG);
-    loop.start();
+    loop.start(engine);
     Thread.ofVirtual().name("muninn-acceptor").start(this::acceptClients);
     LOG.info("Listening on {}:{}", config.bind(), port());
   }

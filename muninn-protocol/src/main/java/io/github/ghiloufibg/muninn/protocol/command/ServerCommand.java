@@ -18,6 +18,10 @@ public sealed interface ServerCommand extends Command {
 
   record ConfigSet(String name, String value) implements ServerCommand {}
 
+  record Save(boolean inBackground) implements ServerCommand {}
+
+  record LastSave() implements ServerCommand {}
+
   /** Clients such as redis-cli probe this on connect; Muninn publishes no command table. */
   record DescribeCommands() implements ServerCommand {}
 }

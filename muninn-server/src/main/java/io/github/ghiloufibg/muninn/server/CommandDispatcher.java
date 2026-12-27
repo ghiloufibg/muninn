@@ -27,12 +27,9 @@ final class CommandDispatcher {
   private final SortedSetCommands sortedSets;
 
   CommandDispatcher(
-      final Keyspace keyspace,
-      final ServerInfo info,
-      final ConfigRegistry config,
-      final Propagation propagation) {
+      final ServerCommands server, final Keyspace keyspace, final Propagation propagation) {
     this.keyspace = keyspace;
-    this.server = new ServerCommands(keyspace, info, config);
+    this.server = server;
     this.keys = new KeyCommands(keyspace.clock(), propagation);
     this.strings = new StringCommands(keyspace.clock(), propagation);
     this.lists = new ListCommands(keyspace.encodingLimits());

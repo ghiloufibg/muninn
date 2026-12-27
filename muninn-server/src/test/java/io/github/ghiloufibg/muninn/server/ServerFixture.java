@@ -18,7 +18,7 @@ final class ServerFixture implements AutoCloseable {
   }
 
   static ServerFixture start(final String... settings) {
-    final List<String> all = new ArrayList<>(List.of("port", "0"));
+    final List<String> all = new ArrayList<>(List.of("port", "0", "save", ""));
     all.addAll(List.of(settings));
     return new ServerFixture(MuninnServer.start(ServerConfig.of(all.toArray(String[]::new))));
   }

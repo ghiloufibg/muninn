@@ -11,8 +11,14 @@ final class ServerCommands {
   private final Keyspace keyspace;
   private final ServerInfo info;
   private final ConfigRegistry config;
+  private final SnapshotManager snapshots;
 
-  ServerCommands(final Keyspace keyspace, final ServerInfo info, final ConfigRegistry config) {
+  ServerCommands(
+      final Keyspace keyspace,
+      final ServerInfo info,
+      final ConfigRegistry config,
+      final SnapshotManager snapshots) {
+    this.snapshots = snapshots;
     this.config = config;
     this.keyspace = keyspace;
     this.info = info;
@@ -39,7 +45,18 @@ final class ServerCommands {
         config.update(set.name(), set.value());
         yield Resp.OK;
       }
+      case ServerCommand.Save save -> save(save.inBackground());
+      case ServerCommand.LastSave _ -> Resp.integer(snapshots.lastSaveSeconds());
       case ServerCommand.DescribeCommands _ -> Resp.array();
     };
+  }
+
+  private Resp save(final boolean inBackground) {
+    if (inBackground) {
+      snapshots.saveInBackground();
+      return new Resp.SimpleString("Background saving started");
+    }
+    snapshots.saveNow();
+    return Resp.OK;
   }
 }

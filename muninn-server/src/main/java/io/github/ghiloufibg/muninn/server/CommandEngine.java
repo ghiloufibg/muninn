@@ -2,6 +2,7 @@ package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
+import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnTypeException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
@@ -38,6 +39,7 @@ final class CommandEngine {
   private final Propagation propagation = new Propagation();
   private final MutationLog mutationLog;
   private final ExpiryCycle expiryCycle;
+  private final SnapshotManager snapshots;
   private final Evictor evictor;
   private final long startedAt;
   private final Set<Session> sessions = new LinkedHashSet<>();
@@ -46,7 +48,12 @@ final class CommandEngine {
   private long expiredKeys;
   private long evictedKeys;
 
-  CommandEngine(final Keyspace keyspace, final ServerConfig config, final MutationLog mutationLog) {
+  CommandEngine(
+      final Keyspace keyspace,
+      final ServerConfig config,
+      final SnapshotManager snapshots,
+      final MutationLog mutationLog) {
+    this.snapshots = snapshots;
     this.keyspace = keyspace;
     this.mutationLog = mutationLog;
     this.expiryCycle = new ExpiryCycle(keyspace, System::nanoTime);
@@ -55,7 +62,10 @@ final class CommandEngine {
     evictor.setPolicy(config.evictionPolicy());
     this.startedAt = keyspace.clock().millis();
     this.dispatcher =
-        new CommandDispatcher(keyspace, describeServer(), adjustableConfig(config), propagation);
+        new CommandDispatcher(
+            new ServerCommands(keyspace, describeServer(), adjustableConfig(config), snapshots),
+            keyspace,
+            propagation);
     keyspace.onRemoval(this::logRemoval);
   }
 
@@ -103,12 +113,14 @@ final class CommandEngine {
   /** Periodic work, run between commands. */
   void tick() {
     expiryCycle.run(EXPIRY_BUDGET);
+    snapshots.tick();
     endBatch();
   }
 
   void close() {
     List.copyOf(sessions).forEach(this::disconnect);
     endBatch();
+    snapshots.saveOnShutdown();
   }
 
   private Resp executeAndLog(final Session session, final Request request) {
@@ -142,6 +154,8 @@ final class CommandEngine {
       return toReply(error);
     } catch (final MuninnTypeException error) {
       return Resp.error("WRONGTYPE", error.getMessage());
+    } catch (final MuninnPersistenceException error) {
+      return Resp.error("ERR", error.getMessage());
     } catch (final RuntimeException failure) {
       LOG.error("Command failed unexpectedly", failure);
       return Resp.error("ERR", "internal error");
@@ -185,6 +199,7 @@ final class CommandEngine {
                 "total_commands_processed", processedCommands,
                 "expired_keys", expiredKeys,
                 "evicted_keys", evictedKeys));
+    info.addSection("persistence", snapshots::describe);
     info.addSection("keyspace", this::describeKeyspace);
     return info;
   }

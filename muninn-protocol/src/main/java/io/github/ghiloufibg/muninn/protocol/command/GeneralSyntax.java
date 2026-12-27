@@ -42,6 +42,9 @@ final class GeneralSyntax {
         args ->
             new ServerCommand.Info(
                 args.stream().findFirst().map(name -> name.toString().toLowerCase(Locale.ROOT))));
+    table.define("SAVE", 0, _ -> new ServerCommand.Save(false));
+    table.define("BGSAVE", 0, _ -> new ServerCommand.Save(true));
+    table.define("LASTSAVE", 0, _ -> new ServerCommand.LastSave());
     table.define("CONFIG", 2, UNLIMITED, GeneralSyntax::config);
     table.define("COMMAND", 0, UNLIMITED, _ -> new ServerCommand.DescribeCommands());
   }

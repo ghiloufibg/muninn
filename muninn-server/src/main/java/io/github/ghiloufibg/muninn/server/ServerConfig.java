@@ -5,6 +5,8 @@ import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
 import io.github.ghiloufibg.muninn.store.EvictionPolicy;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -20,6 +22,8 @@ public record ServerConfig(
     EncodingLimits encodingLimits,
     long maxMemory,
     EvictionPolicy evictionPolicy,
+    Path snapshotPath,
+    SavePoints savePoints,
     Map<String, String> settings) {
 
   private static final Map<String, String> DEFAULTS =
@@ -32,7 +36,10 @@ public record ServerConfig(
           Map.entry("compact-max-value-bytes", "64"),
           Map.entry("intset-max-entries", "512"),
           Map.entry("maxmemory", "0"),
-          Map.entry("maxmemory-policy", "noeviction"));
+          Map.entry("maxmemory-policy", "noeviction"),
+          Map.entry("dir", "."),
+          Map.entry("dbfilename", "dump.muninn"),
+          Map.entry("save", "3600 1 300 100 60 10000"));
 
   private static final Pattern MEMORY_SIZE = Pattern.compile("(\\d{1,15})(|b|kb|mb|gb)");
 
@@ -64,7 +71,21 @@ public record ServerConfig(
             integer(settings, "intset-max-entries", 0, 1 << 20)),
         parseMemory(settings.get("maxmemory")),
         parsePolicy(settings.get("maxmemory-policy")),
+        fileIn(settings, "dbfilename"),
+        SavePoints.parse(settings.get("save")),
         Map.copyOf(settings));
+  }
+
+  private static Path fileIn(final Map<String, String> settings, final String nameSetting) {
+    final Path directory = Path.of(settings.get("dir")).toAbsolutePath().normalize();
+    if (!Files.isDirectory(directory)) {
+      throw new MuninnCommandException("'dir' is not a directory: " + directory);
+    }
+    final String name = settings.get(nameSetting);
+    if (name.isBlank() || !Path.of(name).getFileName().toString().equals(name)) {
+      throw new MuninnCommandException("'" + nameSetting + "' must be a plain file name");
+    }
+    return directory.resolve(name);
   }
 
   static long parseMemory(final String text) {

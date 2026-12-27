@@ -20,17 +20,11 @@ final class ExecutionLoop {
   private static final long TICK_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
 
   private final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
-  private final CommandEngine engine;
-  private final Thread thread;
+  private Thread thread;
   private boolean running = true;
 
-  ExecutionLoop(final CommandEngine engine) {
-    this.engine = engine;
-    this.thread = Thread.ofPlatform().name("muninn-execution").unstarted(this::run);
-  }
-
-  void start() {
-    thread.start();
+  void start(final CommandEngine engine) {
+    thread = Thread.ofPlatform().name("muninn-execution").start(() -> run(engine));
   }
 
   void submit(final Runnable task) {
@@ -47,7 +41,7 @@ final class ExecutionLoop {
     }
   }
 
-  private void run() {
+  private void run(final CommandEngine engine) {
     final List<Runnable> batch = new ArrayList<>(MAX_BATCH);
     long nextTick = System.nanoTime() + TICK_NANOS;
     while (running) {

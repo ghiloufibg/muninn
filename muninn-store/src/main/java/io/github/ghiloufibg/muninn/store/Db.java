@@ -179,6 +179,24 @@ public final class Db {
     return matches;
   }
 
+  @FunctionalInterface
+  public interface EntryVisitor {
+    void visit(Bytes key, RedisValue value, OptionalLong expiry);
+  }
+
+  /** Visits every live key. The visitor must not modify this database. */
+  public void forEach(final EntryVisitor visitor) {
+    slots.forEach(
+        (key, slot) -> {
+          final Long expiry = expiries.isEmpty() ? null : expiries.get(key);
+          if (expiry == null) {
+            visitor.visit(key, slot.value, OptionalLong.empty());
+          } else if (!isDue(expiry)) {
+            visitor.visit(key, slot.value, OptionalLong.of(expiry));
+          }
+        });
+  }
+
   public Optional<Bytes> randomKey() {
     while (!slots.isEmpty()) {
       final Bytes key = slots.randomEntry(keyspace.random()).key();

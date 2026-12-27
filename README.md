@@ -46,7 +46,7 @@ commands never interleave and the keyspace needs no locks.
 | **M4** (done) | Full data-type commands |
 | **M5** (done) | Expiration |
 | **M6** (done) | Eviction |
-| M7 | Snapshots |
+| **M7** (done) | Snapshots |
 | M8 | Append-only file |
 | M9 | Transactions |
 | M10 | Pub/sub and blocking commands |
@@ -86,3 +86,19 @@ Hit rate over a million Zipf-distributed reads of 100,000 keys. Reproduce with
 
 Sampling five keys per eviction and remembering the best sixteen stays within 0.2 points of exact
 LRU, without reordering a list of every key on each read.
+
+### Snapshot pause
+
+Redis snapshots a forked copy of the process. The JVM cannot fork, so Muninn encodes the keyspace
+into memory on the execution thread and writes the file on another. Only the encoding blocks
+clients. Best of five runs with 100-byte values; reproduce with `SnapshotPauseReport`.
+
+| Keys | File size | Pause | Background write | Load |
+|---|---|---|---|---|
+| 10,000 | 1.1 MB | 1.5 ms | 1.5 ms | 2 ms |
+| 100,000 | 11.2 MB | 12.4 ms | 8.8 ms | 18 ms |
+| 1,000,000 | 112.9 MB | 93.4 ms | 71.4 ms | 229 ms |
+
+The pause grows linearly, at roughly 0.1 ms per thousand keys, and the encoded copy briefly needs as
+much memory as the file. That is acceptable up to a few million keys. Beyond that, copy-on-write
+values would shorten the pause at the cost of a more complex store.
