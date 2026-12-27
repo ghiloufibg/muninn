@@ -17,8 +17,8 @@ import java.util.function.BiConsumer;
 /** Who listens to which channels. Confined to the execution thread. */
 final class PubSub {
 
-  private static final Bytes MESSAGE = Bytes.of("message");
-  private static final Bytes PATTERN_MESSAGE = Bytes.of("pmessage");
+  private static final Resp MESSAGE = Resp.bulk("message");
+  private static final Resp PATTERN_MESSAGE = Resp.bulk("pmessage");
 
   private final Map<Kind, Map<Bytes, Set<Session>>> subscribers = new EnumMap<>(Kind.class);
   private final Map<Bytes, GlobPattern> patterns = new HashMap<>();
@@ -47,14 +47,15 @@ final class PubSub {
     int receivers = 0;
     final Set<Session> direct = subscribers.get(Kind.CHANNEL).getOrDefault(channel, Set.of());
     if (!direct.isEmpty()) {
-      final Resp message = Resp.bulkArray(List.of(MESSAGE, channel, payload));
+      final Resp message = Resp.push(MESSAGE, Resp.bulk(channel), Resp.bulk(payload));
       direct.forEach(session -> sender.accept(session, message));
       receivers += direct.size();
     }
     for (final Map.Entry<Bytes, Set<Session>> entry : subscribers.get(Kind.PATTERN).entrySet()) {
       final Bytes pattern = entry.getKey();
       if (patterns.get(pattern).matches(channel)) {
-        final Resp message = Resp.bulkArray(List.of(PATTERN_MESSAGE, pattern, channel, payload));
+        final Resp message =
+            Resp.push(PATTERN_MESSAGE, Resp.bulk(pattern), Resp.bulk(channel), Resp.bulk(payload));
         entry.getValue().forEach(session -> sender.accept(session, message));
         receivers += entry.getValue().size();
       }
@@ -113,7 +114,7 @@ final class PubSub {
   }
 
   private static Resp confirmation(final String event, final Session session, final Bytes name) {
-    return Resp.array(
+    return Resp.push(
         Resp.bulk(event),
         name == null ? Resp.NullReply.BULK : Resp.bulk(name),
         Resp.integer(session.subscriptionCount()));

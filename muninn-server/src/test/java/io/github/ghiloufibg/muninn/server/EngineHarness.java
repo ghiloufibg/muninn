@@ -2,6 +2,7 @@ package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
+import io.github.ghiloufibg.muninn.protocol.ProtocolVersion;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
@@ -111,6 +112,9 @@ final class EngineHarness {
     public void push(final Resp message) {
       pushed.add(message);
     }
+
+    @Override
+    public void useProtocol(final ProtocolVersion version) {}
 
     @Override
     public void closeAfterReplies() {}

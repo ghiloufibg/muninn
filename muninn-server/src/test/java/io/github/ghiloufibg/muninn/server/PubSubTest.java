@@ -29,8 +29,8 @@ class PubSubTest {
     assertThat(publisher.run("PUBLISH news hi")).isEqualTo(Resp.integer(2));
     assertThat(subscriber.pushed())
         .containsExactly(
-            Resp.array(Resp.bulk("message"), Resp.bulk("news"), Resp.bulk("hi")),
-            Resp.array(Resp.bulk("pmessage"), Resp.bulk("n*"), Resp.bulk("news"), Resp.bulk("hi")));
+            Resp.push(Resp.bulk("message"), Resp.bulk("news"), Resp.bulk("hi")),
+            Resp.push(Resp.bulk("pmessage"), Resp.bulk("n*"), Resp.bulk("news"), Resp.bulk("hi")));
   }
 
   @Test
@@ -60,6 +60,6 @@ class PubSubTest {
   }
 
   private static Resp event(final String name, final String channel, final int count) {
-    return Resp.array(Resp.bulk(name), Resp.bulk(channel), Resp.integer(count));
+    return Resp.push(Resp.bulk(name), Resp.bulk(channel), Resp.integer(count));
   }
 }

@@ -76,7 +76,14 @@ final class CommandDispatcher {
         session.selectDatabase(select.database());
         yield Resp.OK;
       }
-      case ConnectionCommand.Authenticate _ ->
+      case ConnectionCommand.ClientId _ -> Resp.integer(session.id());
+      case ConnectionCommand.GetClientName _ ->
+          session.name().length() == 0 ? Resp.NullReply.BULK : Resp.bulk(session.name());
+      case ConnectionCommand.SetClientName naming -> {
+        session.rename(naming.name());
+        yield Resp.OK;
+      }
+      case ConnectionCommand.Authenticate _, ConnectionCommand.Hello _ ->
           throw new IllegalArgumentException("the engine handles session state");
       case ConnectionCommand.Quit _ -> Resp.OK;
     };

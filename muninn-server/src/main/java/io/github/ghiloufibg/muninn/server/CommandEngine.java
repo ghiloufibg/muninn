@@ -3,6 +3,7 @@ package io.github.ghiloufibg.muninn.server;
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
+import io.github.ghiloufibg.muninn.protocol.ProtocolVersion;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
@@ -270,10 +271,13 @@ final class CommandEngine {
     if (request.command() instanceof ConnectionCommand.Authenticate attempt
         && !session.isInTransaction()) {
       reply(session, CommandExecutor.orError(() -> authenticate(session, attempt)));
+    } else if (request.command() instanceof ConnectionCommand.Hello hello
+        && !session.isInTransaction()) {
+      reply(session, CommandExecutor.orError(() -> greet(session, hello)));
     } else if (!session.isAuthenticated()
         && !(request.command() instanceof ConnectionCommand.Quit)) {
       reply(session, Resp.error("NOAUTH", "Authentication required."));
-    } else if (session.subscriptionCount() > 0 && !isAllowedWhileSubscribed(request.command())) {
+    } else if (isLimitedToSubscriptions(session) && !isAllowedWhileSubscribed(request.command())) {
       reply(session, Resp.error("ERR", refusalWhileSubscribed(request)));
     } else if (request.command() instanceof SubscriptionCommand command
         && !session.isInTransaction()) {
@@ -305,6 +309,43 @@ final class CommandEngine {
     return Resp.OK;
   }
 
+  private Resp greet(final Session session, final ConnectionCommand.Hello hello) {
+    hello.credentials().ifPresent(attempt -> authenticate(session, attempt));
+    if (!session.isAuthenticated()) {
+      throw new MuninnCommandException(
+          "NOAUTH", "HELLO needs the AUTH option, as this server requires a password");
+    }
+    hello.clientName().ifPresent(session::rename);
+    hello
+        .version()
+        .ifPresent(
+            version -> {
+              session.useProtocol(version);
+              deliveries.add(() -> session.replies().useProtocol(version));
+            });
+    return new Resp.MapReply(
+        List.of(
+            Resp.bulk("server"),
+            Resp.bulk("muninn"),
+            Resp.bulk("version"),
+            Resp.bulk(ServerInfo.VERSION),
+            Resp.bulk("proto"),
+            Resp.integer(session.protocol() == ProtocolVersion.RESP3 ? 3 : 2),
+            Resp.bulk("id"),
+            Resp.integer(session.id()),
+            Resp.bulk("mode"),
+            Resp.bulk("standalone"),
+            Resp.bulk("role"),
+            Resp.bulk("master"),
+            Resp.bulk("modules"),
+            Resp.array()));
+  }
+
+  /** RESP3 marks published messages, so its clients can tell them from the replies to commands. */
+  private static boolean isLimitedToSubscriptions(final Session session) {
+    return session.protocol() == ProtocolVersion.RESP2 && session.subscriptionCount() > 0;
+  }
+
   private static boolean isAllowedWhileSubscribed(final Command command) {
     return command instanceof SubscriptionCommand
         || command instanceof ConnectionCommand.Ping
@@ -324,7 +365,7 @@ final class CommandEngine {
     if (session.isInTransaction() && !(request.command() instanceof ConnectionCommand.Quit)) {
       return CommandExecutor.orError(() -> transactions.queue(session, request));
     }
-    if (session.subscriptionCount() > 0
+    if (isLimitedToSubscriptions(session)
         && request.command() instanceof ConnectionCommand.Ping ping) {
       return Resp.array(Resp.bulk("pong"), Resp.bulk(ping.message().orElse(Bytes.of(""))));
     }
@@ -358,9 +399,14 @@ final class CommandEngine {
         "server",
         () ->
             fields(
-                "java_version", Runtime.version(),
-                "process_id", ProcessHandle.current().pid(),
-                "uptime_in_seconds", (keyspace.clock().millis() - startedAt) / 1000));
+                "muninn_version",
+                ServerInfo.VERSION,
+                "java_version",
+                Runtime.version(),
+                "process_id",
+                ProcessHandle.current().pid(),
+                "uptime_in_seconds",
+                (keyspace.clock().millis() - startedAt) / 1000));
     info.addSection(
         "clients",
         () ->

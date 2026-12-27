@@ -28,7 +28,17 @@ class RedisParityTest {
     assertParity("compact-max-entries", "0", "intset-max-entries", "0");
   }
 
+  @Test
+  void replies_match_a_real_redis_in_resp3() throws IOException, InterruptedException {
+    assertParity(3);
+  }
+
   private static void assertParity(final String... settings)
+      throws IOException, InterruptedException {
+    assertParity(2, settings);
+  }
+
+  private static void assertParity(final int protocol, final String... settings)
       throws IOException, InterruptedException {
     assumeTrue(RedisCliTest.isInstalled("redis-server"), "redis-server is not installed");
     final boolean sameEncodings = settings.length == 0;
@@ -36,6 +46,8 @@ class RedisParityTest {
         MuninnClient reference = redis.connect();
         ServerFixture fixture = ServerFixture.start(settings)) {
       final MuninnClient muninn = fixture.connect();
+      muninn.call("HELLO", Integer.toString(protocol));
+      reference.call("HELLO", Integer.toString(protocol));
       final SoftAssertions softly = new SoftAssertions();
       for (final String line : script()) {
         final boolean ordered = sameEncodings && !line.startsWith("~");
@@ -73,13 +85,17 @@ class RedisParityTest {
   }
 
   private static Resp normalize(final Resp reply, final boolean ordered) {
-    if (ordered || !(reply instanceof Resp.ArrayReply array)) {
-      return reply;
-    }
-    return new Resp.ArrayReply(
-        array.elements().stream()
-            .map(element -> normalize(element, false))
-            .sorted(Comparator.comparing(Resp::toString))
-            .toList());
+    return switch (reply) {
+      case Resp.SetReply set when !ordered -> new Resp.SetReply(sorted(set.members()));
+      case Resp.ArrayReply array when !ordered -> new Resp.ArrayReply(sorted(array.elements()));
+      default -> reply;
+    };
+  }
+
+  private static List<Resp> sorted(final List<Resp> elements) {
+    return elements.stream()
+        .map(element -> normalize(element, false))
+        .sorted(Comparator.comparing(Resp::toString))
+        .toList();
   }
 }

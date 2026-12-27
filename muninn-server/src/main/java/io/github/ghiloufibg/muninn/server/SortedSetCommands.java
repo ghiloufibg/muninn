@@ -157,7 +157,10 @@ final class SortedSetCommands {
     if (count > 0) {
       db.put(command.key(), set);
     }
-    return entriesReply(popped, true);
+    // Without a count, RESP3 also gets the only member and its score side by side.
+    return command.count().isEmpty() && !popped.isEmpty()
+        ? Resp.array(Resp.bulk(popped.getFirst().member()), scoreReply(popped.getFirst().score()))
+        : entriesReply(popped, true);
   }
 
   /** Reads a range of ranks that, when reversed, count from the highest score. */
@@ -176,11 +179,11 @@ final class SortedSetCommands {
         replies.add(scoreReply(entry.score()));
       }
     }
-    return new Resp.ArrayReply(replies);
+    return withScores ? new Resp.PairsReply(replies) : new Resp.ArrayReply(replies);
   }
 
   private static Resp scoreReply(final double score) {
-    return Resp.bulk(Numbers.format(score));
+    return new Resp.DoubleReply(score);
   }
 
   private RSortedSet findOrNew(final Db db, final Bytes key) {

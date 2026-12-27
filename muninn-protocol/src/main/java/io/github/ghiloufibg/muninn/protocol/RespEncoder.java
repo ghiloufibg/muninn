@@ -1,6 +1,7 @@
 package io.github.ghiloufibg.muninn.protocol;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.core.Numbers;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -8,15 +9,17 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 
-/** Encodes values as RESP2 into a reusable buffer. */
+/** Encodes values into a reusable buffer. */
 public final class RespEncoder {
 
   private static final int INITIAL_CAPACITY = 1024;
   private static final int MAX_RETAINED_CAPACITY = 1024 * 1024;
   private static final byte[] CRLF = {'\r', '\n'};
+  private static final byte[] TEXT_FORMAT = {'t', 'x', 't', ':'};
 
   private byte[] buffer = new byte[INITIAL_CAPACITY];
   private int length;
+  private ProtocolVersion version = ProtocolVersion.RESP2;
 
   public int length() {
     return length;
@@ -29,10 +32,73 @@ public final class RespEncoder {
       case Resp.IntegerReply integer -> writeLine(':', Long.toString(integer.value()));
       case Resp.BulkString bulk -> writeBulk(bulk.value());
       case Resp.ArrayReply array -> writeArray(array.elements());
-      case Resp.MapReply map -> writeArray(map.keysAndValues());
-      case Resp.SetReply set -> writeArray(set.members());
-      case Resp.NullReply.BULK -> writeLine('$', "-1");
-      case Resp.NullReply.ARRAY -> writeLine('*', "-1");
+      case Resp.MapReply map -> {
+        writeHeader('%', map.keysAndValues().size() / 2, map.keysAndValues().size());
+        map.keysAndValues().forEach(this::encode);
+      }
+      case Resp.SetReply set -> {
+        writeHeader('~', set.members().size(), set.members().size());
+        set.members().forEach(this::encode);
+      }
+      case Resp.PushMessage push -> {
+        writeHeader('>', push.elements().size(), push.elements().size());
+        push.elements().forEach(this::encode);
+      }
+      case Resp.PairsReply pairs -> writePairs(pairs.elements());
+      case Resp.DoubleReply number -> writeDouble(number.value());
+      case Resp.TextReply text -> writeText(text.value());
+      case Resp.NullReply missing -> writeNull(missing);
+    }
+  }
+
+  /** Applies to everything encoded from here on. */
+  public void useVersion(final ProtocolVersion newVersion) {
+    version = newVersion;
+  }
+
+  private boolean isResp3() {
+    return version == ProtocolVersion.RESP3;
+  }
+
+  private void writeHeader(final char type, final int count, final int countAsArray) {
+    writeLine(isResp3() ? type : '*', Integer.toString(isResp3() ? count : countAsArray));
+  }
+
+  private void writePairs(final List<Resp> elements) {
+    if (!isResp3()) {
+      writeArray(elements);
+      return;
+    }
+    writeLine('*', Integer.toString(elements.size() / 2));
+    for (int i = 0; i < elements.size(); i += 2) {
+      writeArray(elements.subList(i, i + 2));
+    }
+  }
+
+  private void writeDouble(final double value) {
+    if (isResp3()) {
+      writeLine(',', Numbers.format(value));
+    } else {
+      writeBulk(Bytes.of(Numbers.format(value)));
+    }
+  }
+
+  private void writeText(final Bytes value) {
+    if (!isResp3()) {
+      writeBulk(value);
+      return;
+    }
+    writeLine('=', Integer.toString(TEXT_FORMAT.length + value.length()));
+    write(TEXT_FORMAT);
+    write(value.array());
+    write(CRLF);
+  }
+
+  private void writeNull(final Resp.NullReply missing) {
+    if (isResp3()) {
+      writeLine('_', "");
+    } else {
+      writeLine(missing == Resp.NullReply.BULK ? '$' : '*', "-1");
     }
   }
 

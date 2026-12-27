@@ -3,7 +3,7 @@ package io.github.ghiloufibg.muninn.protocol;
 import io.github.ghiloufibg.muninn.core.Bytes;
 import java.util.List;
 
-/** Protocol values. Maps and sets degrade to arrays when encoded as RESP2. */
+/** Protocol values. Those that RESP2 does not have degrade to their closest equivalent. */
 public sealed interface Resp {
 
   Resp OK = new SimpleString("OK");
@@ -23,7 +23,19 @@ public sealed interface Resp {
 
   record SetReply(List<Resp> members) implements Resp {}
 
-  /** RESP2 distinguishes a missing string from a missing array. */
+  /** Members and scores in turn, which RESP3 groups in arrays of two. */
+  record PairsReply(List<Resp> elements) implements Resp {}
+
+  /** A string in RESP2. */
+  record DoubleReply(double value) implements Resp {}
+
+  /** Text meant for people rather than programs. A plain string in RESP2. */
+  record TextReply(Bytes value) implements Resp {}
+
+  /** A message that does not answer a request. An array in RESP2. */
+  record PushMessage(List<Resp> elements) implements Resp {}
+
+  /** RESP2 distinguishes a missing string from a missing array, but RESP3 does not. */
   enum NullReply implements Resp {
     BULK,
     ARRAY
@@ -52,6 +64,10 @@ public sealed interface Resp {
 
   static Resp bulkArray(final List<Bytes> values) {
     return new ArrayReply(values.stream().map(Resp::bulk).toList());
+  }
+
+  static Resp push(final Resp... elements) {
+    return new PushMessage(List.of(elements));
   }
 
   static Resp error(final String code, final String message) {

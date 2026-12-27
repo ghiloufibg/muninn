@@ -1,5 +1,6 @@
 package io.github.ghiloufibg.muninn.server;
 
+import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.store.Db;
@@ -41,7 +42,8 @@ final class ServerCommands {
         keyspace.databases().forEach(Db::clear);
         yield Resp.OK;
       }
-      case ServerCommand.Info request -> Resp.bulk(info.render(request.section()));
+      case ServerCommand.Info request ->
+          new Resp.TextReply(Bytes.of(info.render(request.section())));
       case ServerCommand.ConfigGet get ->
           new Resp.MapReply(
               config.matching(get.patterns()).entrySet().stream()

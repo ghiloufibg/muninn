@@ -3,6 +3,7 @@ package io.github.ghiloufibg.muninn.server;
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnProtocolException;
+import io.github.ghiloufibg.muninn.protocol.ProtocolVersion;
 import io.github.ghiloufibg.muninn.protocol.RequestDecoder;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.RespEncoder;
@@ -42,6 +43,8 @@ final class ClientConnection implements ReplyChannel {
     record Reply(Resp value) implements Outgoing {}
 
     record Push(Resp message, long bytes) implements Outgoing {}
+
+    record UseProtocol(ProtocolVersion version) implements Outgoing {}
 
     record Close() implements Outgoing {}
   }
@@ -116,6 +119,11 @@ final class ClientConnection implements ReplyChannel {
       return;
     }
     outgoing.add(new Outgoing.Push(message, bytes));
+  }
+
+  @Override
+  public void useProtocol(final ProtocolVersion version) {
+    outgoing.add(new Outgoing.UseProtocol(version));
   }
 
   @Override
@@ -196,6 +204,7 @@ final class ClientConnection implements ReplyChannel {
         encoder.encode(push.message());
         pendingPushBytes.addAndGet(-push.bytes());
       }
+      case Outgoing.UseProtocol change -> encoder.useVersion(change.version());
       case Outgoing.Close _ -> throw new IllegalArgumentException("nothing to encode");
     }
   }
@@ -222,8 +231,8 @@ final class ClientConnection implements ReplyChannel {
 
   private static long sizeOf(final Resp message) {
     return switch (message) {
-      case Resp.ArrayReply array ->
-          PUSH_OVERHEAD + array.elements().stream().mapToLong(ClientConnection::sizeOf).sum();
+      case Resp.PushMessage push ->
+          PUSH_OVERHEAD + push.elements().stream().mapToLong(ClientConnection::sizeOf).sum();
       case Resp.BulkString bulk -> PUSH_OVERHEAD + bulk.value().length();
       default -> PUSH_OVERHEAD;
     };

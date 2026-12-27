@@ -1,6 +1,7 @@
 package io.github.ghiloufibg.muninn.cli;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import java.util.List;
 
@@ -19,6 +20,10 @@ final class ReplyFormatter {
       case Resp.ErrorReply error -> "(error) " + error.message();
       case Resp.IntegerReply number -> "(integer) " + number.value();
       case Resp.BulkString bulk -> quote(bulk.value());
+      case Resp.DoubleReply number -> "(double) " + Numbers.format(number.value());
+      case Resp.TextReply text -> text.value().toString();
+      case Resp.PairsReply pairs -> formatElements(pairs.elements(), indent);
+      case Resp.PushMessage push -> formatElements(push.elements(), indent);
       case Resp.NullReply _ -> "(nil)";
       case Resp.ArrayReply array -> formatElements(array.elements(), indent);
       case Resp.MapReply map -> formatElements(map.keysAndValues(), indent);

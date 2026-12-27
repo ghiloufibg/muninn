@@ -12,22 +12,36 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Incremental RESP2 decoder. Bytes arrive in arbitrary chunks through {@link #feed}; {@link #next}
- * returns a value once one is complete. Progress on a partial frame is kept, so no byte is parsed
- * twice however finely the input is split.
+ * Incremental decoder for RESP2 and the RESP3 types that Redis replies with. Bytes arrive in
+ * arbitrary chunks through {@link #feed}; {@link #next} returns a value once one is complete.
+ * Progress on a partial frame is kept, so no byte is parsed twice however finely the input is
+ * split.
  */
 public final class RespDecoder {
 
   private static final int INITIAL_CAPACITY = 1024;
   private static final int NONE = -1;
   private static final int CRLF_LENGTH = 2;
+  private static final int TEXT_FORMAT_LENGTH = "txt:".length();
 
   private static final class PartialArray {
+    private final char type;
     private final int expected;
     private final List<Resp> elements = new ArrayList<>();
 
-    private PartialArray(final int expected) {
+    private PartialArray(final char type, final int expected) {
+      this.type = type;
       this.expected = expected;
+    }
+
+    private Resp complete() {
+      final List<Resp> values = List.copyOf(elements);
+      return switch (type) {
+        case '%' -> new Resp.MapReply(values);
+        case '~' -> new Resp.SetReply(values);
+        case '>' -> new Resp.PushMessage(values);
+        default -> new Resp.ArrayReply(values);
+      };
     }
   }
 
@@ -39,6 +53,7 @@ public final class RespDecoder {
   private int end;
   private int scanned;
   private int pendingBulkLength = NONE;
+  private boolean pendingBulkIsText;
   private long frameBytes;
   private long consumedBytes;
 
@@ -103,7 +118,7 @@ public final class RespDecoder {
         return null;
       }
       openArrays.pop();
-      current = new Resp.ArrayReply(List.copyOf(innermost.elements));
+      current = innermost.complete();
     }
     return current;
   }
@@ -131,7 +146,14 @@ public final class RespDecoder {
         case ':' -> {
           return new Resp.IntegerReply(parseInteger(body));
         }
-        case '$' -> {
+        case ',' -> {
+          return new Resp.DoubleReply(parseDouble(body));
+        }
+        case '_' -> {
+          return Resp.NullReply.BULK;
+        }
+        case '$', '=' -> {
+          pendingBulkIsText = line.charAt(0) == '=';
           final int length = parseLength(body, limits.maxBulkBytes(), "bulk");
           if (length == NONE) {
             return Resp.NullReply.BULK;
@@ -139,18 +161,20 @@ public final class RespDecoder {
           checkFrameSize(length);
           pendingBulkLength = length;
         }
-        case '*' -> {
-          final int length = parseLength(body, limits.maxArrayElements(), "multibulk");
-          if (length == NONE) {
+        case '*', '%', '~', '>' -> {
+          final char type = line.charAt(0);
+          final int announced = parseLength(body, limits.maxArrayElements(), "multibulk");
+          final int length = type == '%' ? Math.multiplyExact(announced, 2) : announced;
+          if (announced == NONE) {
             return Resp.NullReply.ARRAY;
           }
           if (length == 0) {
-            return new Resp.ArrayReply(List.of());
+            return new PartialArray(type, 0).complete();
           }
           if (openArrays.size() == limits.maxDepth()) {
             throw new MuninnProtocolException("arrays nested too deeply");
           }
-          openArrays.push(new PartialArray(length));
+          openArrays.push(new PartialArray(type, length));
         }
         default ->
             throw new MuninnProtocolException(
@@ -170,6 +194,12 @@ public final class RespDecoder {
     final Bytes body = Bytes.wrap(Arrays.copyOfRange(buffer, start, bodyEnd));
     consume(pendingBulkLength + CRLF_LENGTH);
     pendingBulkLength = NONE;
+    if (pendingBulkIsText) {
+      if (body.length() < TEXT_FORMAT_LENGTH) {
+        throw new MuninnProtocolException("text without a format");
+      }
+      return new Resp.TextReply(body.slice(TEXT_FORMAT_LENGTH, body.length()));
+    }
     return new Resp.BulkString(body);
   }
 
@@ -230,6 +260,11 @@ public final class RespDecoder {
   private static long parseInteger(final String text) {
     return Numbers.parseLong(Bytes.of(text))
         .orElseThrow(() -> new MuninnProtocolException("invalid integer"));
+  }
+
+  private static double parseDouble(final String text) {
+    return Numbers.parseDouble(Bytes.of(text))
+        .orElseThrow(() -> new MuninnProtocolException("invalid double"));
   }
 
   private static int parseLength(final String text, final int maximum, final String kind) {

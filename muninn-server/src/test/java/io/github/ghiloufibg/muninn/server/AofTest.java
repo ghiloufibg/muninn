@@ -9,6 +9,7 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
 import io.github.ghiloufibg.muninn.persistence.AppendOnlyFile;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
+import io.github.ghiloufibg.muninn.protocol.ProtocolVersion;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
@@ -251,6 +252,9 @@ class AofTest {
 
               @Override
               public void push(final Resp message) {}
+
+              @Override
+              public void useProtocol(final ProtocolVersion version) {}
 
               @Override
               public void closeAfterReplies() {}
