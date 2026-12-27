@@ -33,10 +33,10 @@ final class CommandDispatcher {
       final ServerCommands server, final Keyspace keyspace, final Propagation propagation) {
     this.keyspace = keyspace;
     this.server = server;
-    this.keys = new KeyCommands(keyspace.clock(), propagation);
+    this.keys = new KeyCommands(keyspace, propagation);
     this.strings = new StringCommands(keyspace.clock(), propagation);
     this.lists = new ListCommands(keyspace.encodingLimits(), propagation);
-    this.hashes = new HashCommands(keyspace.encodingLimits());
+    this.hashes = new HashCommands(keyspace.encodingLimits(), propagation);
     this.sets = new SetCommands(keyspace, propagation);
     this.sortedSets = new SortedSetCommands(keyspace);
   }

@@ -102,6 +102,16 @@ public final class Db {
     notifyChange(key, Change.WRITTEN);
   }
 
+  /** Stores a value as if the key were new, without its previous expiry. */
+  public void replace(final Bytes key, final RedisValue value) {
+    if (value.isEmpty()) {
+      remove(key);
+    } else {
+      put(key, value);
+      persist(key);
+    }
+  }
+
   public boolean remove(final Bytes key) {
     if (liveSlot(key) == null) {
       return false;

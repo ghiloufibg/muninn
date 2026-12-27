@@ -24,13 +24,13 @@ final class BlockedClients {
   /** One blocked call. Compared by identity, as each call waits once. */
   static final class Waiter {
     private final Session session;
-    private final ListCommand.BlockingPop command;
+    private final ListCommand.Blocking command;
     private final long sequence;
     private final long deadline;
 
     private Waiter(
         final Session session,
-        final ListCommand.BlockingPop command,
+        final ListCommand.Blocking command,
         final long sequence,
         final long deadline) {
       this.session = session;
@@ -43,7 +43,7 @@ final class BlockedClients {
       return session;
     }
 
-    ListCommand.BlockingPop command() {
+    ListCommand.Blocking command() {
       return command;
     }
 
@@ -65,7 +65,7 @@ final class BlockedClients {
   private final SequencedSet<DbKey> ready = new LinkedHashSet<>();
   private long lastSequence;
 
-  void block(final Session session, final ListCommand.BlockingPop command, final long now) {
+  void block(final Session session, final ListCommand.Blocking command, final long now) {
     final long deadline = now + command.timeout().map(Duration::toNanos).orElse(0L);
     final Waiter waiter = new Waiter(session, command, ++lastSequence, deadline);
     bySession.put(session, waiter);

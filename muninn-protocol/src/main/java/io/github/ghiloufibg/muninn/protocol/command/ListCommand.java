@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 
 public sealed interface ListCommand extends Command {
 
@@ -20,7 +21,7 @@ public sealed interface ListCommand extends Command {
 
   /** Pops from the first list that has an element, waiting for one if need be. */
   record BlockingPop(List<Bytes> keys, End end, Optional<Duration> timeout)
-      implements ListCommand, ChangesData {}
+      implements Blocking, ChangesData {}
 
   record Length(Bytes key) implements ListCommand {}
 
@@ -37,4 +38,34 @@ public sealed interface ListCommand extends Command {
 
   /** Negative counts remove from the tail, and zero removes every match. */
   record Remove(Bytes key, long count, Bytes value) implements ListCommand, ChangesData {}
+
+  /** Commands that wait until one of their lists has an element. */
+  sealed interface Blocking extends ListCommand permits BlockingPop, BlockingMove {
+
+    List<Bytes> keys();
+
+    /** Empty to wait forever. */
+    Optional<Duration> timeout();
+  }
+
+  record Move(Bytes source, Bytes destination, End from, End to)
+      implements ListCommand, GrowsMemory {}
+
+  record BlockingMove(Move move, Optional<Duration> timeout) implements Blocking, GrowsMemory {
+
+    @Override
+    public List<Bytes> keys() {
+      return List.of(move.source());
+    }
+  }
+
+  /**
+   * Finds matches in the order of their distance from one end.
+   *
+   * @param rank which match to start with, counting from the tail if negative
+   * @param count how many to return, where zero means all; if empty, just one
+   * @param maxLength how many elements to look at, where zero means all
+   */
+  record Position(Bytes key, Bytes element, long rank, OptionalLong count, long maxLength)
+      implements ListCommand {}
 }

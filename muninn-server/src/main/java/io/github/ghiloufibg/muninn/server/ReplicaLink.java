@@ -9,6 +9,7 @@ import io.github.ghiloufibg.muninn.persistence.CommandLogDecoder;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.RespEncoder;
 import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
+import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand.Address;
 import java.io.BufferedInputStream;
 import java.io.EOFException;
@@ -161,7 +162,7 @@ final class ReplicaLink implements Replication.PrimaryLink {
       up = true;
       lastProblem = "";
       LOG.info("In sync with the primary at {}", address);
-      applyStream(input);
+      applyStream(input, output);
     } finally {
       acknowledging.interrupt();
     }
@@ -202,7 +203,8 @@ final class ReplicaLink implements Replication.PrimaryLink {
     }
   }
 
-  private void applyStream(final InputStream input) throws IOException, InterruptedException {
+  private void applyStream(final InputStream input, final OutputStream output)
+      throws IOException, InterruptedException {
     final CommandLogDecoder decoder = new CommandLogDecoder();
     final long start = offset;
     final byte[] buffer = new byte[READ_BUFFER];
@@ -218,6 +220,9 @@ final class ReplicaLink implements Replication.PrimaryLink {
       if (!groups.isEmpty()) {
         onExecutionThread(() -> replication.apply(this, groups));
         offset = start + decoder.completeBytes();
+        if (groups.stream().flatMap(List::stream).anyMatch(ReplicaLink::isPing)) {
+          sendAcknowledgement(output);
+        }
       }
       count = input.read(buffer);
     }
@@ -239,7 +244,7 @@ final class ReplicaLink implements Replication.PrimaryLink {
   private void acknowledge(final OutputStream output) {
     try {
       while (true) {
-        send(output, "REPLACK", Long.toString(Math.max(0, offset)));
+        sendAcknowledgement(output);
         Thread.sleep(ACKNOWLEDGE_INTERVAL);
       }
     } catch (final IOException _) {
@@ -248,6 +253,17 @@ final class ReplicaLink implements Replication.PrimaryLink {
     } catch (final InterruptedException _) {
       Thread.currentThread().interrupt();
     }
+  }
+
+  /** An offset means nothing to the primary before both sides agree on the history. */
+  private void sendAcknowledgement(final OutputStream output) throws IOException {
+    synchronized (output) {
+      send(output, "REPLACK", Long.toString(up ? offset : 0));
+    }
+  }
+
+  private static boolean isPing(final CommandEngine.Request request) {
+    return request.command() instanceof ConnectionCommand.Ping;
   }
 
   private static void send(final OutputStream output, final String... command) throws IOException {

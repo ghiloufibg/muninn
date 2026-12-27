@@ -37,14 +37,42 @@ public sealed interface SortedSetCommand extends Command {
   record Count(Bytes key, ScoreRange range) implements SortedSetCommand {}
 
   record RangeByRank(Bytes key, long start, long stop, boolean reversed, boolean withScores)
-      implements SortedSetCommand {}
+      implements Range {}
 
   record RangeByScore(
       Bytes key, ScoreRange range, boolean reversed, boolean withScores, Limit limit)
-      implements SortedSetCommand {}
+      implements Range {}
 
   record Pop(Bytes key, boolean highest, OptionalInt count)
       implements SortedSetCommand, ChangesData {}
 
   record Scan(Bytes key, ScanOptions options) implements SortedSetCommand {}
+
+  enum Aggregate {
+    SUM,
+    MIN,
+    MAX
+  }
+
+  /** Has one weight per key. */
+  record Combine(
+      SetCommand.Operation operation,
+      List<Bytes> keys,
+      List<Double> weights,
+      Aggregate aggregate,
+      boolean withScores)
+      implements SortedSetCommand {}
+
+  record CombineInto(Bytes destination, Combine source) implements SortedSetCommand, GrowsMemory {}
+
+  /** Commands that select a part of one sorted set. */
+  sealed interface Range extends SortedSetCommand permits RangeByRank, RangeByScore {}
+
+  record RangeInto(Bytes destination, Range source) implements SortedSetCommand, GrowsMemory {}
+
+  record RemoveByRank(Bytes key, long start, long stop) implements SortedSetCommand, ChangesData {}
+
+  record RemoveByScore(Bytes key, ScoreRange range) implements SortedSetCommand, ChangesData {}
+
+  record Scores(Bytes key, List<Bytes> members) implements SortedSetCommand {}
 }

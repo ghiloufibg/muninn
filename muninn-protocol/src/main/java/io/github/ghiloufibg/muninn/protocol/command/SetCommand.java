@@ -30,4 +30,13 @@ public sealed interface SetCommand extends Command {
   record Combine(Operation operation, List<Bytes> keys) implements SetCommand {}
 
   record Scan(Bytes key, ScanOptions options) implements SetCommand {}
+
+  record Move(Bytes source, Bytes destination, Bytes member) implements SetCommand, GrowsMemory {}
+
+  record AreMembers(Bytes key, List<Bytes> members) implements SetCommand {}
+
+  record CombineInto(Bytes destination, Combine source) implements SetCommand, GrowsMemory {}
+
+  /** A limit of zero means to count everything. */
+  record CountIntersection(List<Bytes> keys, long limit) implements SetCommand {}
 }

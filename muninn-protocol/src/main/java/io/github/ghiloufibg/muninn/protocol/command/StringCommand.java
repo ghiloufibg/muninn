@@ -46,4 +46,11 @@ public sealed interface StringCommand extends Command {
   record IncrBy(Bytes key, long delta) implements StringCommand, GrowsMemory {}
 
   record IncrByFloat(Bytes key, BigDecimal delta) implements StringCommand, GrowsMemory {}
+
+  /** Changes nothing unless an expiry is given or to be removed. */
+  record GetAndExpire(Bytes key, Optional<ExpiryTime> expiry, boolean persist)
+      implements StringCommand, ChangesData {}
+
+  /** Sets either every key or, if one of them exists, none. */
+  record MultiSetIfAbsent(List<KeyValue> entries) implements StringCommand, GrowsMemory {}
 }

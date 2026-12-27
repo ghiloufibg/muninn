@@ -14,6 +14,34 @@ class BlockingCommandsTest {
   private final Client second = harness.connect();
 
   @Test
+  void a_waiting_move_happens_as_soon_as_its_source_is_filled() {
+    first.run("BLMOVE a b LEFT RIGHT 0");
+    second.run("BLPOP b 0");
+    pusher.run("RPUSH a 1 2");
+    assertThat(first.replies()).containsExactly(Resp.bulk("1"));
+    assertThat(second.replies()).containsExactly(popped("b", "1"));
+    assertThat(pusher.run("LLEN a")).isEqualTo(Resp.integer(1));
+    assertThat(harness.log())
+        .containsExactly("0 RPUSH a 1 2", "0 LMOVE a b LEFT RIGHT", "0 LPOP b");
+  }
+
+  @Test
+  void a_waiting_move_fails_without_losing_the_element_if_its_destination_is_no_list() {
+    first.run("BLMOVE a b LEFT RIGHT 0");
+    pusher.run("SET b text");
+    pusher.run("RPUSH a 1");
+    assertThat(first.replies()).singleElement().asString().contains("WRONGTYPE");
+    assertThat(pusher.run("LLEN a")).isEqualTo(Resp.integer(1));
+  }
+
+  @Test
+  void a_waiting_move_times_out_with_a_null() {
+    first.run("BLMOVE a b LEFT RIGHT 1");
+    harness.advanceMillis(1_001);
+    assertThat(first.replies()).singleElement().isInstanceOf(Resp.NullReply.class);
+  }
+
+  @Test
   void a_push_wakes_waiting_clients_in_the_order_they_arrived() {
     first.run("BLPOP list 0");
     second.run("BRPOP list 0");

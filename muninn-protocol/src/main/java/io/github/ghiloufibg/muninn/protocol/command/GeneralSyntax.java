@@ -3,13 +3,22 @@ package io.github.ghiloufibg.muninn.protocol.command;
 import static io.github.ghiloufibg.muninn.protocol.command.CommandTable.UNLIMITED;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
+import io.github.ghiloufibg.muninn.protocol.command.KeyCommand.ExpiryCondition;
+import java.time.Duration;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Set;
 
 /** Syntax of the server, transaction, messaging and generic key commands. */
 final class GeneralSyntax {
+
+  // Keeps the deadline within the range of nanosecond clocks.
+  private static final long MAX_WAIT_MILLIS = Duration.ofDays(365).toMillis();
 
   private GeneralSyntax() {}
 
@@ -58,6 +67,7 @@ final class GeneralSyntax {
   }
 
   private static void defineReplication(final CommandTable table) {
+    table.define("WAIT", 2, GeneralSyntax::waitForReplicas);
     table.define("REPLICAOF", 2, GeneralSyntax::replicaOf);
     table.define("SLAVEOF", 2, GeneralSyntax::replicaOf);
     table.define(
@@ -66,6 +76,24 @@ final class GeneralSyntax {
         args -> new ReplicationCommand.Synchronize(args.get(0), Arguments.integer(args.get(1))));
     table.define(
         "REPLACK", 1, args -> new ReplicationCommand.Acknowledge(Arguments.integer(args.get(0))));
+  }
+
+  private static Command waitForReplicas(final List<Bytes> args) {
+    final int replicas =
+        Arguments.integerBetween(
+            args.get(0), Integer.MIN_VALUE, Integer.MAX_VALUE, Arguments.NOT_AN_INTEGER);
+    final long millis =
+        Numbers.parseLong(args.get(1))
+            .orElseThrow(
+                () -> new MuninnCommandException("timeout is not an integer or out of range"));
+    if (millis < 0) {
+      throw new MuninnCommandException("timeout is negative");
+    }
+    return new ReplicationCommand.Wait(
+        replicas,
+        millis == 0
+            ? Optional.empty()
+            : Optional.of(Duration.ofMillis(Math.min(millis, MAX_WAIT_MILLIS))));
   }
 
   private static Command replicaOf(final List<Bytes> args) {
@@ -128,22 +156,64 @@ final class GeneralSyntax {
     table.define("RANDOMKEY", 0, _ -> new KeyCommand.RandomKey());
     table.define("RENAME", 2, args -> new KeyCommand.Rename(args.get(0), args.get(1), false));
     table.define("RENAMENX", 2, args -> new KeyCommand.Rename(args.get(0), args.get(1), true));
-    table.define(
-        "EXPIRE", 2, args -> expire(args, ExpiryTime.ofSeconds(args.get(1), false, "expire")));
-    table.define(
-        "PEXPIRE", 2, args -> expire(args, ExpiryTime.ofMillis(args.get(1), false, "pexpire")));
-    table.define(
-        "EXPIREAT", 2, args -> expire(args, ExpiryTime.ofSeconds(args.get(1), true, "expireat")));
-    table.define(
-        "PEXPIREAT", 2, args -> expire(args, ExpiryTime.ofMillis(args.get(1), true, "pexpireat")));
-    table.define("TTL", 1, args -> new KeyCommand.TimeToLive(args.get(0), false));
-    table.define("PTTL", 1, args -> new KeyCommand.TimeToLive(args.get(0), true));
+    table.define("EXPIRE", 2, UNLIMITED, args -> expire(args, false, "expire"));
+    table.define("PEXPIRE", 2, UNLIMITED, args -> expire(args, false, "pexpire"));
+    table.define("EXPIREAT", 2, UNLIMITED, args -> expire(args, true, "expireat"));
+    table.define("PEXPIREAT", 2, UNLIMITED, args -> expire(args, true, "pexpireat"));
+    table.define("TTL", 1, args -> new KeyCommand.TimeToLive(args.get(0), false, false));
+    table.define("PTTL", 1, args -> new KeyCommand.TimeToLive(args.get(0), true, false));
+    table.define("EXPIRETIME", 1, args -> new KeyCommand.TimeToLive(args.get(0), false, true));
+    table.define("PEXPIRETIME", 1, args -> new KeyCommand.TimeToLive(args.get(0), true, true));
+    table.define("TOUCH", 1, UNLIMITED, KeyCommand.Touch::new);
+    table.define("COPY", 2, UNLIMITED, GeneralSyntax::copy);
     table.define("PERSIST", 1, args -> new KeyCommand.Persist(args.get(0)));
     table.define("OBJECT", 1, 2, GeneralSyntax::object);
   }
 
-  private static Command expire(final List<Bytes> args, final ExpiryTime time) {
-    return new KeyCommand.Expire(args.get(0), time);
+  private static Command expire(
+      final List<Bytes> args, final boolean absolute, final String command) {
+    final Set<ExpiryCondition> conditions = EnumSet.noneOf(ExpiryCondition.class);
+    for (final Bytes option : args.subList(2, args.size())) {
+      conditions.add(
+          switch (Arguments.keyword(option)) {
+            case "NX" -> ExpiryCondition.NX;
+            case "XX" -> ExpiryCondition.XX;
+            case "GT" -> ExpiryCondition.GT;
+            case "LT" -> ExpiryCondition.LT;
+            default -> throw new MuninnCommandException("Unsupported option " + option);
+          });
+    }
+    if (conditions.contains(ExpiryCondition.NX) && conditions.size() > 1) {
+      throw new MuninnCommandException(
+          "NX and XX, GT or LT options at the same time are not compatible");
+    }
+    if (conditions.contains(ExpiryCondition.GT) && conditions.contains(ExpiryCondition.LT)) {
+      throw new MuninnCommandException("GT and LT options at the same time are not compatible");
+    }
+    final ExpiryTime time =
+        command.startsWith("p")
+            ? ExpiryTime.ofMillis(args.get(1), absolute, command)
+            : ExpiryTime.ofSeconds(args.get(1), absolute, command);
+    return new KeyCommand.Expire(args.get(0), time, conditions);
+  }
+
+  private static Command copy(final List<Bytes> args) {
+    OptionalInt database = OptionalInt.empty();
+    boolean replace = false;
+    for (int i = 2; i < args.size(); i++) {
+      final String option = Arguments.keyword(args.get(i));
+      if (option.equals("REPLACE")) {
+        replace = true;
+      } else if (option.equals("DB") && i + 1 < args.size()) {
+        database =
+            OptionalInt.of(
+                Arguments.integerBetween(
+                    args.get(++i), 0, Integer.MAX_VALUE, "DB index is out of range"));
+      } else {
+        throw Arguments.syntaxError();
+      }
+    }
+    return new KeyCommand.Copy(args.get(0), args.get(1), database, replace);
   }
 
   private static Command object(final List<Bytes> args) {

@@ -56,6 +56,14 @@ final class StringCommands {
                 });
         yield Resp.OK;
       }
+      case StringCommand.MultiSetIfAbsent set -> {
+        final boolean absent = set.entries().stream().noneMatch(entry -> db.contains(entry.key()));
+        if (absent) {
+          set.entries().forEach(entry -> db.put(entry.key(), RString.of(entry.value())));
+        }
+        yield Resp.integer(absent);
+      }
+      case StringCommand.GetAndExpire get -> getAndExpire(db, get);
       case StringCommand.Append append -> append(db, append);
       case StringCommand.StrLen strLen ->
           Resp.integer(db.find(strLen.key(), RString.class).map(RString::length).orElse(0));
@@ -64,6 +72,22 @@ final class StringCommands {
       case StringCommand.IncrBy incr -> incrementBy(db, incr);
       case StringCommand.IncrByFloat incr -> incrementByFloat(db, incr);
     };
+  }
+
+  private Resp getAndExpire(final Db db, final StringCommand.GetAndExpire command) {
+    final Optional<Bytes> value = read(db, command.key());
+    if (value.isEmpty()) {
+      return Resp.NullReply.BULK;
+    }
+    if (command.expiry().isPresent()) {
+      final long epochMillis = command.expiry().get().toEpochMillis(clock.millis());
+      db.expireAt(command.key(), epochMillis);
+      propagation.replaceWithExpiry(db, command.key(), epochMillis);
+    } else if (command.persist()) {
+      db.persist(command.key());
+      propagation.replaceWith("PERSIST", command.key());
+    }
+    return Resp.bulk(value.get());
   }
 
   private Resp set(final Db db, final StringCommand.Set command) {
@@ -158,13 +182,16 @@ final class StringCommands {
   private Resp incrementByFloat(final Db db, final StringCommand.IncrByFloat command) {
     final BigDecimal current =
         read(db, command.key()).map(Arguments::decimal).orElse(BigDecimal.ZERO);
-    final BigDecimal sum =
-        current.add(command.delta()).setScale(FLOAT_DECIMALS, RoundingMode.HALF_EVEN);
-    // Stripping zeros from a zero with a scale is exact, so "0" never prints as "0.000".
-    final Bytes result = Bytes.of(sum.stripTrailingZeros().toPlainString());
+    final Bytes result = add(current, command.delta());
     db.put(command.key(), RString.of(result));
     propagation.replaceWith("SET", command.key(), result, Bytes.of("KEEPTTL"));
     return Resp.bulk(result);
+  }
+
+  static Bytes add(final BigDecimal current, final BigDecimal delta) {
+    final BigDecimal sum = current.add(delta).setScale(FLOAT_DECIMALS, RoundingMode.HALF_EVEN);
+    // Stripping zeros from a zero with a scale is exact, so "0" never prints as "0.000".
+    return Bytes.of(sum.stripTrailingZeros().toPlainString());
   }
 
   private static Optional<Bytes> read(final Db db, final Bytes key) {

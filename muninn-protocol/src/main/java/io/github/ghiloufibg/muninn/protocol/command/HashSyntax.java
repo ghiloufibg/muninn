@@ -12,13 +12,25 @@ final class HashSyntax {
 
   static void define(final CommandTable table) {
     table.define(
+        "HMSET",
+        3,
+        UNLIMITED,
+        args -> new HashCommand.MultiSet(args.get(0), entries(args, "hmset")));
+    table.define(
+        "HINCRBYFLOAT",
+        3,
+        args ->
+            new HashCommand.IncrByFloat(args.get(0), args.get(1), Arguments.decimal(args.get(2))));
+    table.define("HSTRLEN", 2, args -> new HashCommand.ValueLength(args.get(0), args.get(1)));
+    table.define(
         "HSCAN",
         2,
         UNLIMITED,
         args ->
             new HashCommand.Scan(
                 args.get(0), ScanOptions.parse(args.subList(1, args.size()), false)));
-    table.define("HSET", 3, UNLIMITED, HashSyntax::set);
+    table.define(
+        "HSET", 3, UNLIMITED, args -> new HashCommand.Set(args.get(0), entries(args, "hset")));
     table.define(
         "HSETNX", 3, args -> new HashCommand.SetIfAbsent(args.get(0), args.get(1), args.get(2)));
     table.define("HGET", 2, args -> new HashCommand.Get(args.get(0), args.get(1)));
@@ -43,14 +55,15 @@ final class HashSyntax {
         args -> new HashCommand.IncrBy(args.get(0), args.get(1), Arguments.integer(args.get(2))));
   }
 
-  private static Command set(final List<Bytes> args) {
+  private static List<HashCommand.FieldValue> entries(
+      final List<Bytes> args, final String command) {
     if (args.size() % 2 == 0) {
-      throw Arguments.wrongArity("hset");
+      throw Arguments.wrongArity(command);
     }
     final List<HashCommand.FieldValue> entries = new ArrayList<>(args.size() / 2);
     for (int i = 1; i < args.size(); i += 2) {
       entries.add(new HashCommand.FieldValue(args.get(i), args.get(i + 1)));
     }
-    return new HashCommand.Set(args.get(0), entries);
+    return entries;
   }
 }

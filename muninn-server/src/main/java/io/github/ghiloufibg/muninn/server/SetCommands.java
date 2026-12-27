@@ -44,6 +44,24 @@ final class SetCommands {
       case SetCommand.Pop pop -> pop(db, pop);
       case SetCommand.RandomMember member -> randomMember(db, member);
       case SetCommand.Combine combine -> setReply(combine(db, combine));
+      case SetCommand.CombineInto into -> {
+        final RSet result = new RSet(limits);
+        combine(db, into.source()).forEach(result::add);
+        db.replace(into.destination(), result);
+        yield Resp.integer(result.size());
+      }
+      case SetCommand.CountIntersection count -> {
+        final int size =
+            combine(db, new SetCommand.Combine(SetCommand.Operation.INTERSECTION, count.keys()))
+                .size();
+        yield Resp.integer(count.limit() == 0 ? size : Math.min(size, count.limit()));
+      }
+      case SetCommand.AreMembers are -> {
+        final Optional<RSet> set = find(db, are.key());
+        yield new Resp.ArrayReply(
+            are.members().stream().map(member -> Resp.integer(contains(set, member))).toList());
+      }
+      case SetCommand.Move move -> move(db, move);
     };
   }
 
@@ -54,6 +72,25 @@ final class SetCommands {
       db.put(command.key(), set);
     }
     return Resp.integer(added);
+  }
+
+  private Resp move(final Db db, final SetCommand.Move command) {
+    final Optional<RSet> source = find(db, command.source());
+    if (source.isEmpty()) {
+      return Resp.integer(0);
+    }
+    final RSet destination = find(db, command.destination()).orElseGet(() -> new RSet(limits));
+    if (command.source().equals(command.destination())) {
+      return Resp.integer(source.get().contains(command.member()));
+    }
+    if (!source.get().remove(command.member())) {
+      return Resp.integer(0);
+    }
+    db.put(command.source(), source.get());
+    if (destination.add(command.member())) {
+      db.put(command.destination(), destination);
+    }
+    return Resp.integer(1);
   }
 
   private static Resp remove(final Db db, final SetCommand.Remove command) {

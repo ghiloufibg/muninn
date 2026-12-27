@@ -94,6 +94,33 @@ public final class Keyspace implements AutoCloseable {
     return offHeap.reservedBytes();
   }
 
+  /** Returns an independent value with the same content. */
+  public RedisValue copyOf(final RedisValue original) {
+    return switch (original) {
+      case RString string -> RString.of(string.bytes());
+      case RList list -> {
+        final RList copy = new RList(encodingLimits);
+        list.range(0, list.size()).forEach(copy::addLast);
+        yield copy;
+      }
+      case RHash hash -> {
+        final RHash copy = new RHash(encodingLimits);
+        hash.forEach(copy::put);
+        yield copy;
+      }
+      case RSet set -> {
+        final RSet copy = new RSet(encodingLimits);
+        set.forEach(copy::add);
+        yield copy;
+      }
+      case RSortedSet set -> {
+        final RSortedSet copy = new RSortedSet(encodingLimits, random);
+        set.range(0, set.size()).forEach(entry -> copy.put(entry.member(), entry.score()));
+        yield copy;
+      }
+    };
+  }
+
   /** Decides where a value that is about to be stored lives. */
   RedisValue place(final RedisValue value) {
     return value instanceof RString string

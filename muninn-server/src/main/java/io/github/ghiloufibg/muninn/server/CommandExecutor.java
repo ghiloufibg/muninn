@@ -8,6 +8,7 @@ import io.github.ghiloufibg.muninn.core.exception.MuninnTypeException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.ChangesData;
 import io.github.ghiloufibg.muninn.protocol.command.GrowsMemory;
+import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.server.CommandEngine.Request;
 import io.github.ghiloufibg.muninn.store.ChangeListener;
@@ -144,6 +145,13 @@ final class CommandExecutor {
     return Resp.error(error.code(), error.getMessage());
   }
 
+  private int countUpToDateReplicas() {
+    if (readOnly) {
+      throw new MuninnCommandException("WAIT cannot be used with replica instances.");
+    }
+    return feed.countAcknowledged(feed.offset());
+  }
+
   private void admit(final List<Request> requests) {
     if (readOnly) {
       if (requests.stream().anyMatch(request -> request.command() instanceof ChangesData)) {
@@ -169,6 +177,9 @@ final class CommandExecutor {
     final int database = session.database();
     notifier.nowRunning(request.command());
     try {
+      if (request.command() instanceof ReplicationCommand.Wait) {
+        return Resp.integer(countUpToDateReplicas());
+      }
       return dispatcher.dispatch(session, request.command());
     } finally {
       // Also after a failure, so that whatever it did change reaches the log.

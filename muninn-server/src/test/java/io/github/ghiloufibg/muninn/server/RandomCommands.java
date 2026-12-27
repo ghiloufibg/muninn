@@ -21,8 +21,10 @@ final class RandomCommands {
   String[] next() {
     final String key = Integer.toString(random.nextInt(KEYS_PER_TYPE));
     final String item = Integer.toString(random.nextInt(300));
+    final String other = Integer.toString(random.nextInt(KEYS_PER_TYPE));
+    final int type = random.nextInt(5);
     final String command =
-        switch (random.nextInt(26)) {
+        switch (random.nextInt(37)) {
           case 0 -> "SET s" + key + " " + item;
           case 1 -> "SET s" + key + " " + item + " EX 10000";
           case 2 -> "INCRBYFLOAT s" + key + " 0.1";
@@ -44,6 +46,24 @@ final class RandomCommands {
           case 23 -> "SET s" + key + " " + item + " EXAT 1";
           case 21 -> "ZPOPMIN z" + key;
           case 24 -> "RENAME s" + key + " s" + random.nextInt(KEYS_PER_TYPE);
+          case 25 -> "LMOVE l" + key + " l" + other + " LEFT RIGHT";
+          case 26 -> "BLMOVE l" + key + " l" + other + " RIGHT LEFT 0.001";
+          case 27 -> "GETEX s" + key + " EX 10000";
+          case 28 -> "GETEX s" + key + " PERSIST";
+          case 29 -> "HINCRBYFLOAT h" + key + " n" + item + " 0.1";
+          case 30 -> "SMOVE t" + key + " t" + other + " " + item;
+          case 31 -> "SUNIONSTORE t" + key + " t" + other + " t" + key;
+          case 32 -> "ZUNIONSTORE z" + key + " 2 z" + key + " z" + other + " AGGREGATE MAX";
+          case 33 -> "ZREMRANGEBYRANK z" + key + " 0 1";
+          case 34 ->
+              "COPY "
+                  + "slhtz".charAt(type)
+                  + key
+                  + " "
+                  + "slhtz".charAt(type)
+                  + other
+                  + " REPLACE";
+          case 35 -> "EXPIRE " + "slhtz".charAt(type) + key + " 20000 GT";
           default -> "EXPIRE " + "lhtz".charAt(random.nextInt(4)) + key + " 10000";
         };
     return command.split(" ");

@@ -28,6 +28,9 @@ final class ListCommands {
       case ListCommand.Push push -> push(db, push);
       case ListCommand.Pop pop -> pop(db, pop);
       case ListCommand.BlockingPop pop -> popFirstAvailable(db, pop);
+      case ListCommand.Move move -> move(db, move);
+      case ListCommand.BlockingMove blocking -> move(db, blocking.move());
+      case ListCommand.Position position -> position(db, position);
       case ListCommand.Length length ->
           Resp.integer(find(db, length.key()).map(RList::size).orElse(0));
       case ListCommand.Index index -> index(db, index);
@@ -45,13 +48,7 @@ final class ListCommands {
       return Resp.integer(0);
     }
     final RList list = existing.orElseGet(() -> new RList(limits));
-    for (final Bytes value : command.values()) {
-      if (command.end() == End.LEFT) {
-        list.addFirst(value);
-      } else {
-        list.addLast(value);
-      }
-    }
+    command.values().forEach(value -> add(list, command.end(), value));
     db.put(command.key(), list);
     return Resp.integer(list.size());
   }
@@ -65,7 +62,7 @@ final class ListCommands {
     final int count = Math.min(command.count().orElse(1), list.size());
     final List<Bytes> popped = new ArrayList<>(count);
     for (int i = 0; i < count; i++) {
-      popped.add(command.end() == End.LEFT ? list.removeFirst() : list.removeLast());
+      popped.add(removeFrom(list, command.end()));
     }
     if (count > 0) {
       db.put(command.key(), list);
@@ -83,6 +80,64 @@ final class ListCommands {
       }
     }
     return Resp.NullReply.ARRAY;
+  }
+
+  /** Never waits itself either. The destination only matters once there is something to move. */
+  private Resp move(final Db db, final ListCommand.Move command) {
+    final Optional<RList> found = find(db, command.source());
+    if (found.isEmpty()) {
+      return Resp.NullReply.BULK;
+    }
+    final RList source = found.get();
+    final RList destination =
+        command.source().equals(command.destination())
+            ? source
+            : find(db, command.destination()).orElseGet(() -> new RList(limits));
+    final Bytes value = removeFrom(source, command.from());
+    add(destination, command.to(), value);
+    // The order in which Redis announces the two changes.
+    db.put(command.destination(), destination);
+    db.put(command.source(), source);
+    propagation.replaceWith(
+        "LMOVE",
+        command.source(),
+        command.destination(),
+        Bytes.of(command.from().name()),
+        Bytes.of(command.to().name()));
+    return Resp.bulk(value);
+  }
+
+  private static void add(final RList list, final End end, final Bytes value) {
+    if (end == End.LEFT) {
+      list.addFirst(value);
+    } else {
+      list.addLast(value);
+    }
+  }
+
+  private static Bytes removeFrom(final RList list, final End end) {
+    return end == End.LEFT ? list.removeFirst() : list.removeLast();
+  }
+
+  private static Resp position(final Db db, final ListCommand.Position command) {
+    final List<Bytes> elements =
+        find(db, command.key()).map(list -> list.range(0, list.size())).orElse(List.of());
+    final boolean fromTail = command.rank() < 0;
+    final long wanted = command.count().orElse(1) == 0 ? Long.MAX_VALUE : command.count().orElse(1);
+    final long examined =
+        command.maxLength() == 0 ? elements.size() : Math.min(command.maxLength(), elements.size());
+    final List<Resp> positions = new ArrayList<>();
+    long matchesToSkip = Math.abs(command.rank()) - 1;
+    for (int step = 0; step < examined && positions.size() < wanted; step++) {
+      final int index = fromTail ? elements.size() - 1 - step : step;
+      if (elements.get(index).equals(command.element()) && matchesToSkip-- <= 0) {
+        positions.add(Resp.integer(index));
+      }
+    }
+    if (command.count().isPresent()) {
+      return new Resp.ArrayReply(positions);
+    }
+    return positions.isEmpty() ? Resp.NullReply.BULK : positions.getFirst();
   }
 
   private static Resp index(final Db db, final ListCommand.Index command) {

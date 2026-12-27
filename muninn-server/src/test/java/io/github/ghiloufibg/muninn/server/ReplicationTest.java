@@ -31,6 +31,41 @@ class ReplicationTest {
   }
 
   @Test
+  void waiting_for_replicas_ends_once_they_have_every_write() throws InterruptedException {
+    try (ServerFixture replica = replicaOf(primary.server().port())) {
+      final MuninnClient reader = replica.connect();
+      awaitInSync(reader);
+      for (int i = 0; i < 20; i++) {
+        final String value = Integer.toString(i);
+        writer.call("SET", "k", value);
+        final long start = System.nanoTime();
+        assertThat(writer.call("WAIT", "1", "0")).isEqualTo(Resp.integer(1));
+        // Regular reports come once per second, so this shows that one was asked for.
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(500));
+        assertThat(reader.call("GET", "k")).isEqualTo(Resp.bulk(value));
+      }
+      assertThat(reader.call("WAIT", "0", "0")).asString().contains("replica");
+    }
+  }
+
+  @Test
+  void waiting_for_more_replicas_than_there_are_times_out_without_stopping_others()
+      throws InterruptedException {
+    try (ServerFixture replica = replicaOf(primary.server().port())) {
+      awaitInSync(replica.connect());
+      writer.call("SET", "k", "v");
+      final MuninnClient waiting = primary.connect();
+      final Thread waiter =
+          Thread.ofVirtual()
+              .start(() -> assertThat(waiting.call("WAIT", "2", "400")).isEqualTo(Resp.integer(1)));
+      await(() -> info(writer, "blocked_clients").equals("1"));
+      assertThat(writer.call("SET", "k", "w")).isEqualTo(Resp.OK);
+      waiter.join();
+      assertThat(info(writer, "blocked_clients")).isEqualTo("0");
+    }
+  }
+
+  @Test
   void a_replica_gets_existing_data_and_then_every_change() throws InterruptedException {
     final RandomCommands commands = new RandomCommands(1);
     run(commands, 2_000);

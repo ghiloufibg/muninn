@@ -12,6 +12,7 @@ import io.github.ghiloufibg.muninn.store.RSortedSet;
 import io.github.ghiloufibg.muninn.store.ScoredMember;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 
@@ -45,8 +46,33 @@ final class SortedSetCommands {
                       set ->
                           Math.max(0, set.rangeEnd(count.range()) - set.rangeStart(count.range())))
                   .orElse(0));
-      case SortedSetCommand.RangeByRank range -> rangeByRank(db, range);
-      case SortedSetCommand.RangeByScore range -> rangeByScore(db, range);
+      case SortedSetCommand.RangeByRank range ->
+          entriesReply(select(db, range), range.withScores());
+      case SortedSetCommand.RangeByScore range ->
+          entriesReply(select(db, range), range.withScores());
+      case SortedSetCommand.RangeInto into ->
+          store(db, into.destination(), select(db, into.source()));
+      case SortedSetCommand.RemoveByRank remove ->
+          removeAll(
+              db,
+              remove.key(),
+              select(
+                  db,
+                  new SortedSetCommand.RangeByRank(
+                      remove.key(), remove.start(), remove.stop(), false, false)));
+      case SortedSetCommand.RemoveByScore remove ->
+          removeAll(
+              db,
+              remove.key(),
+              select(
+                  db,
+                  new SortedSetCommand.RangeByScore(
+                      remove.key(), remove.range(), false, false, SortedSetCommand.Limit.NONE)));
+      case SortedSetCommand.Combine combine ->
+          entriesReply(sorted(SortedSetAlgebra.combine(db, combine)), combine.withScores());
+      case SortedSetCommand.CombineInto into ->
+          store(db, into.destination(), sorted(SortedSetAlgebra.combine(db, into.source())));
+      case SortedSetCommand.Scores scores -> scores(db, scores);
       case SortedSetCommand.Pop pop -> pop(db, pop);
     };
   }
@@ -116,20 +142,62 @@ final class SortedSetCommands {
         .orElse(Resp.NullReply.BULK);
   }
 
-  private static Resp rangeByRank(final Db db, final SortedSetCommand.RangeByRank command) {
+  private static List<ScoredMember> select(final Db db, final SortedSetCommand.Range command) {
+    return switch (command) {
+      case SortedSetCommand.RangeByRank range -> rangeByRank(db, range);
+      case SortedSetCommand.RangeByScore range -> rangeByScore(db, range);
+    };
+  }
+
+  private Resp store(final Db db, final Bytes destination, final List<ScoredMember> entries) {
+    final RSortedSet result = new RSortedSet(keyspace.encodingLimits(), keyspace.random());
+    entries.forEach(entry -> result.put(entry.member(), entry.score()));
+    db.replace(destination, result);
+    return Resp.integer(result.size());
+  }
+
+  private static Resp removeAll(final Db db, final Bytes key, final List<ScoredMember> entries) {
+    if (!entries.isEmpty()) {
+      final RSortedSet set = find(db, key).orElseThrow();
+      entries.forEach(entry -> set.remove(entry.member()));
+      db.put(key, set);
+    }
+    return Resp.integer(entries.size());
+  }
+
+  private static List<ScoredMember> sorted(final Map<Bytes, Double> scores) {
+    return scores.entrySet().stream()
+        .map(entry -> new ScoredMember(entry.getKey(), entry.getValue()))
+        .sorted()
+        .toList();
+  }
+
+  private static Resp scores(final Db db, final SortedSetCommand.Scores command) {
+    final Optional<RSortedSet> set = find(db, command.key());
+    final List<Resp> replies = new ArrayList<>();
+    for (final Bytes member : command.members()) {
+      final OptionalDouble score = set.isEmpty() ? OptionalDouble.empty() : set.get().score(member);
+      replies.add(score.isPresent() ? scoreReply(score.getAsDouble()) : Resp.NullReply.BULK);
+    }
+    return new Resp.ArrayReply(replies);
+  }
+
+  private static List<ScoredMember> rangeByRank(
+      final Db db, final SortedSetCommand.RangeByRank command) {
     final Optional<RSortedSet> existing = find(db, command.key());
     if (existing.isEmpty()) {
-      return Resp.array();
+      return List.of();
     }
     final RSortedSet set = existing.get();
     final IndexRange range = IndexRange.resolve(command.start(), command.stop(), set.size());
-    return entriesReply(slice(set, range, command.reversed()), command.withScores());
+    return slice(set, range, command.reversed());
   }
 
-  private static Resp rangeByScore(final Db db, final SortedSetCommand.RangeByScore command) {
+  private static List<ScoredMember> rangeByScore(
+      final Db db, final SortedSetCommand.RangeByScore command) {
     final Optional<RSortedSet> existing = find(db, command.key());
     if (existing.isEmpty() || command.limit().offset() < 0) {
-      return Resp.array();
+      return List.of();
     }
     final RSortedSet set = existing.get();
     final int start = set.rangeStart(command.range());
@@ -142,7 +210,7 @@ final class SortedSetCommands {
             : (int) Math.min(command.limit().count(), available);
     final int from = command.reversed() ? end - skipped - count : start + skipped;
     final List<ScoredMember> entries = set.range(from, from + count);
-    return entriesReply(command.reversed() ? entries.reversed() : entries, command.withScores());
+    return command.reversed() ? entries.reversed() : entries;
   }
 
   private static Resp pop(final Db db, final SortedSetCommand.Pop command) {

@@ -139,6 +139,23 @@ final class ReplicationFeed {
     replica.lastSeenNanos = nanoTime.getAsLong();
   }
 
+  /** The position after everything appended so far. */
+  long offset() {
+    return backlog == null ? 0 : backlog.end() + pending.length();
+  }
+
+  int countAcknowledged(final long offset) {
+    return (int)
+        replicas.values().stream().filter(replica -> replica.acknowledgedOffset >= offset).count();
+  }
+
+  /** Replicas answer a ping at once, rather than with their next regular report. */
+  void requestAcknowledgements() {
+    if (!replicas.isEmpty()) {
+      pending.encodeRequest(PING);
+    }
+  }
+
   void detach(final Session session) {
     if (replicas.remove(session) != null) {
       LOG.info("A replica disconnected");
@@ -185,7 +202,7 @@ final class ReplicationFeed {
               + Duration.ofNanos(now - replica.lastSeenNanos).toSeconds());
     }
     fields.put("master_replid", historyId);
-    fields.put("master_repl_offset", backlog == null ? 0 : backlog.end() + pending.length());
+    fields.put("master_repl_offset", offset());
     fields.put("repl_backlog_active", backlog == null ? 0 : 1);
     fields.put("repl_backlog_size", backlogBytes);
     fields.put("repl_backlog_histlen", backlog == null ? 0 : backlog.size());

@@ -7,11 +7,16 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.ScoreRange;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
+import io.github.ghiloufibg.muninn.protocol.command.SetCommand.Operation;
 import io.github.ghiloufibg.muninn.protocol.command.SortedSetCommand.AddOptions;
+import io.github.ghiloufibg.muninn.protocol.command.SortedSetCommand.Aggregate;
 import io.github.ghiloufibg.muninn.protocol.command.SortedSetCommand.Limit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 final class SortedSetSyntax {
@@ -27,6 +32,24 @@ final class SortedSetSyntax {
   private SortedSetSyntax() {}
 
   static void define(final CommandTable table) {
+    defineCombinations(table);
+    table.define(
+        "ZMSCORE",
+        2,
+        UNLIMITED,
+        args -> new SortedSetCommand.Scores(args.get(0), args.subList(1, args.size())));
+    table.define(
+        "ZREMRANGEBYRANK",
+        3,
+        args ->
+            new SortedSetCommand.RemoveByRank(
+                args.get(0), integer(args.get(1)), integer(args.get(2))));
+    table.define(
+        "ZREMRANGEBYSCORE",
+        3,
+        args ->
+            new SortedSetCommand.RemoveByScore(args.get(0), scoreRange(args.get(1), args.get(2))));
+    table.define("ZRANGESTORE", 4, UNLIMITED, SortedSetSyntax::rangeInto);
     table.define(
         "ZSCAN",
         2,
@@ -115,7 +138,7 @@ final class SortedSetSyntax {
   /** What the command name fixes, and whether options such as REV may override it. */
   private record RangeOptions(boolean reversed, boolean byScore, boolean configurable) {}
 
-  private static Command range(final List<Bytes> args, final RangeOptions defaults) {
+  private static SortedSetCommand.Range range(final List<Bytes> args, final RangeOptions defaults) {
     boolean reversed = defaults.reversed;
     boolean byScore = defaults.byScore;
     boolean withScores = false;
@@ -160,5 +183,87 @@ final class SortedSetSyntax {
   private static double bound(final Bytes bound) {
     return Numbers.parseDouble(isExclusive(bound) ? bound.slice(1, bound.length()) : bound)
         .orElseThrow(() -> new MuninnCommandException("min or max is not a float"));
+  }
+
+  private static Command rangeInto(final List<Bytes> args) {
+    final List<Bytes> source = args.subList(1, args.size());
+    if (source.stream().skip(3).map(Arguments::keyword).anyMatch("WITHSCORES"::equals)) {
+      throw Arguments.syntaxError();
+    }
+    return new SortedSetCommand.RangeInto(
+        args.get(0), range(source, new RangeOptions(false, false, true)));
+  }
+
+  private static void defineCombinations(final CommandTable table) {
+    final Map<String, Operation> operations =
+        Map.of(
+            "ZUNION", Operation.UNION,
+            "ZINTER", Operation.INTERSECTION,
+            "ZDIFF", Operation.DIFFERENCE);
+    operations.forEach(
+        (name, operation) -> {
+          table.define(name, 2, UNLIMITED, args -> combine(args, operation, name, true));
+          table.define(
+              name + "STORE",
+              3,
+              UNLIMITED,
+              args ->
+                  new SortedSetCommand.CombineInto(
+                      args.getFirst(),
+                      combine(args.subList(1, args.size()), operation, name + "STORE", false)));
+        });
+  }
+
+  private static SortedSetCommand.Combine combine(
+      final List<Bytes> args,
+      final Operation operation,
+      final String command,
+      final boolean repliesWithMembers) {
+    final List<Bytes> keys =
+        Arguments.countedKeys(
+            args,
+            new MuninnCommandException(
+                "at least 1 input key is needed for '"
+                    + command.toLowerCase(Locale.ROOT)
+                    + "' command"),
+            Arguments.syntaxError());
+    List<Double> weights = Collections.nCopies(keys.size(), 1.0);
+    Aggregate aggregate = Aggregate.SUM;
+    boolean withScores = false;
+    int next = keys.size() + 1;
+    while (next < args.size()) {
+      final String option = Arguments.keyword(args.get(next++));
+      final int remaining = args.size() - next;
+      if (option.equals("WITHSCORES") && repliesWithMembers) {
+        withScores = true;
+      } else if (option.equals("WEIGHTS")
+          && operation != Operation.DIFFERENCE
+          && remaining >= keys.size()) {
+        weights =
+            args.subList(next, next + keys.size()).stream().map(SortedSetSyntax::weight).toList();
+        next += keys.size();
+      } else if (option.equals("AGGREGATE")
+          && operation != Operation.DIFFERENCE
+          && remaining >= 1) {
+        aggregate = aggregate(args.get(next++));
+      } else {
+        throw Arguments.syntaxError();
+      }
+    }
+    return new SortedSetCommand.Combine(operation, keys, weights, aggregate, withScores);
+  }
+
+  private static double weight(final Bytes argument) {
+    return Numbers.parseDouble(argument)
+        .orElseThrow(() -> new MuninnCommandException("weight value is not a float"));
+  }
+
+  private static Aggregate aggregate(final Bytes argument) {
+    return switch (Arguments.keyword(argument)) {
+      case "SUM" -> Aggregate.SUM;
+      case "MIN" -> Aggregate.MIN;
+      case "MAX" -> Aggregate.MAX;
+      default -> throw Arguments.syntaxError();
+    };
   }
 }

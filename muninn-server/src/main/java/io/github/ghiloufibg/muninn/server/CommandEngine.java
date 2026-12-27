@@ -58,6 +58,7 @@ final class CommandEngine {
   private final ConfigRegistry registry;
   private final PubSub pubSub = new PubSub(this::push);
   private final BlockedClients blocked = new BlockedClients();
+  private final ReplicaWaiters replicaWaiters = new ReplicaWaiters();
   private final Queue<Session> resumable = new ArrayDeque<>();
   private final LongSupplier nanoTime;
   private final MutationLog mutationLog;
@@ -132,6 +133,7 @@ final class CommandEngine {
     pubSub.removeAll(session);
     feed.detach(session);
     blocked.unblock(session);
+    replicaWaiters.remove(session);
     session.deferredRequests().clear();
     session.markClosing();
     deliveries.add(session.replies()::closeAfterReplies);
@@ -171,11 +173,20 @@ final class CommandEngine {
       keyspace.atOneInstant(this::settle);
       waiter = blocked.nextTimedOut(now);
     }
+    for (final ReplicaWaiters.Waiter overdue : replicaWaiters.timedOut(now)) {
+      release(overdue.session(), Resp.integer(feed.countAcknowledged(overdue.offset())));
+      keyspace.atOneInstant(this::settle);
+    }
   }
 
   /** The nano time at which {@link #releaseTimedOut} next has something to do. */
   OptionalLong nextDeadline() {
-    return blocked.nextDeadline();
+    final OptionalLong list = blocked.nextDeadline();
+    final OptionalLong replicas = replicaWaiters.nextDeadline();
+    if (list.isEmpty() || replicas.isEmpty()) {
+      return list.isPresent() ? list : replicas;
+    }
+    return list.getAsLong() - replicas.getAsLong() <= 0 ? list : replicas;
   }
 
   /** Replies are released only here, so that later durability work can run before them. */
@@ -235,7 +246,7 @@ final class CommandEngine {
     if (session.isClosing() || shuttingDown) {
       return;
     }
-    if (blocked.isBlocked(session)) {
+    if (isWaiting(session)) {
       session.deferredRequests().add(task);
       return;
     }
@@ -263,13 +274,14 @@ final class CommandEngine {
   private void serve(final BlockedClients.DbKey key) {
     Optional<BlockedClients.Waiter> waiter = blocked.longestWaiting(key);
     while (waiter.isPresent() && holdsList(key)) {
-      final ListCommand.BlockingPop command = waiter.get().command();
-      final Request pop =
-          new Request(
-              new ListCommand.BlockingPop(List.of(key.key()), command.end(), command.timeout()),
-              List.of());
-      final Resp reply = executor.execute(waiter.get().session(), pop);
-      if (reply == Resp.NullReply.ARRAY) {
+      final ListCommand.Blocking command =
+          switch (waiter.get().command()) {
+            case ListCommand.BlockingPop pop ->
+                new ListCommand.BlockingPop(List.of(key.key()), pop.end(), pop.timeout());
+            case ListCommand.BlockingMove move -> move;
+          };
+      final Resp reply = executor.execute(waiter.get().session(), new Request(command, List.of()));
+      if (reply instanceof Resp.NullReply) {
         return;
       }
       release(waiter.get().session(), reply);
@@ -281,15 +293,20 @@ final class CommandEngine {
     return keyspace.db(key.database()).find(key.key()).filter(RList.class::isInstance).isPresent();
   }
 
+  private boolean isWaiting(final Session session) {
+    return blocked.isBlocked(session) || replicaWaiters.isWaiting(session);
+  }
+
   private void release(final Session session, final Resp reply) {
     blocked.unblock(session);
+    replicaWaiters.remove(session);
     reply(session, reply);
     resumable.add(session);
   }
 
   /** Runs one deferred request, so that whatever it unblocks is served before the next. */
   private void resume(final Session session) {
-    if (session.isClosing() || blocked.isBlocked(session)) {
+    if (session.isClosing() || isWaiting(session)) {
       return;
     }
     final Runnable next = session.deferredRequests().poll();
@@ -328,9 +345,9 @@ final class CommandEngine {
       final boolean mayBlock = !session.isInTransaction();
       final Resp reply = execute(session, request);
       if (mayBlock
-          && reply == Resp.NullReply.ARRAY
-          && request.command() instanceof ListCommand.BlockingPop pop) {
-        blocked.block(session, pop, nanoTime.getAsLong());
+          && reply instanceof Resp.NullReply
+          && request.command() instanceof ListCommand.Blocking command) {
+        blocked.block(session, command, nanoTime.getAsLong());
       } else if (request.command() instanceof ServerCommand.Shutdown && reply == Resp.OK) {
         // As in Redis, success shows only by the connection closing.
         shuttingDown = true;
@@ -348,6 +365,12 @@ final class CommandEngine {
     session.replies().skipReply();
     if (command instanceof ReplicationCommand.Acknowledge progress) {
       feed.acknowledge(session, progress.offset());
+      for (final ReplicaWaiters.Waiter waiter : replicaWaiters.all()) {
+        final int acknowledged = feed.countAcknowledged(waiter.offset());
+        if (acknowledged >= waiter.replicas()) {
+          release(waiter.session(), Resp.integer(acknowledged));
+        }
+      }
     } else {
       disconnect(session);
     }
@@ -358,6 +381,7 @@ final class CommandEngine {
       switch (command) {
         case ReplicationCommand.Synchronize request -> replication.attach(session, request);
         case ReplicationCommand.ReplicaOf change -> reply(session, changeRole(change.primary()));
+        case ReplicationCommand.Wait wait -> waitForReplicas(session, wait);
         case ReplicationCommand.Acknowledge _ ->
             throw new MuninnCommandException("only replicas may acknowledge");
       }
@@ -366,13 +390,29 @@ final class CommandEngine {
     }
   }
 
+  private void waitForReplicas(final Session session, final ReplicationCommand.Wait command) {
+    if (replication.isReplica()) {
+      throw new MuninnCommandException("WAIT cannot be used with replica instances.");
+    }
+    final long offset = feed.offset();
+    final int acknowledged = feed.countAcknowledged(offset);
+    if (acknowledged >= command.replicas()) {
+      reply(session, Resp.integer(acknowledged));
+      return;
+    }
+    replicaWaiters.add(
+        session, offset, command.replicas(), command.timeout(), nanoTime.getAsLong());
+    feed.requestAcknowledgements();
+  }
+
   private Resp changeRole(final Optional<ReplicationCommand.Address> primary) {
     final Resp reply = primary.map(replication::follow).orElseGet(replication::promote);
     registry.record(
         "replicaof", primary.map(address -> address.host() + " " + address.port()).orElse(""));
     if (primary.isPresent()) {
-      // They wait to change data, which only the primary may do now.
+      // They wait for something that only happens on a primary.
       blocked.sessions().forEach(waiting -> release(waiting, ROLE_CHANGED));
+      replicaWaiters.all().forEach(waiter -> release(waiter.session(), ROLE_CHANGED));
     }
     return reply;
   }
@@ -492,7 +532,7 @@ final class CommandEngine {
         () ->
             fields(
                 "connected_clients", sessions.size(),
-                "blocked_clients", blocked.size(),
+                "blocked_clients", blocked.size() + replicaWaiters.size(),
                 "pubsub_channels", pubSub.count(SubscriptionCommand.Kind.CHANNEL),
                 "pubsub_patterns", pubSub.count(SubscriptionCommand.Kind.PATTERN)));
     info.addSection(

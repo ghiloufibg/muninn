@@ -94,4 +94,19 @@ public final class Arguments {
     return new MuninnCommandException(
         "wrong number of arguments for '" + command.toLowerCase(Locale.ROOT) + "' command");
   }
+
+  /** Splits off as many keys as the first argument says. */
+  static List<Bytes> countedKeys(
+      final List<Bytes> arguments,
+      final MuninnCommandException notPositive,
+      final MuninnCommandException tooMany) {
+    final long count = integer(arguments.getFirst());
+    if (count < 1) {
+      throw notPositive;
+    }
+    if (count >= arguments.size()) {
+      throw tooMany;
+    }
+    return arguments.subList(1, (int) count + 1);
+  }
 }

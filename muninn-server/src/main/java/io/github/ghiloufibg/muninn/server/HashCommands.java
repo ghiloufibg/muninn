@@ -4,11 +4,13 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
+import io.github.ghiloufibg.muninn.protocol.command.Arguments;
 import io.github.ghiloufibg.muninn.protocol.command.HashCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ScanOptions;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
 import io.github.ghiloufibg.muninn.store.RHash;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -17,8 +19,10 @@ import java.util.function.BiConsumer;
 final class HashCommands {
 
   private final EncodingLimits limits;
+  private final Propagation propagation;
 
-  HashCommands(final EncodingLimits limits) {
+  HashCommands(final EncodingLimits limits, final Propagation propagation) {
+    this.propagation = propagation;
     this.limits = limits;
   }
 
@@ -54,6 +58,15 @@ final class HashCommands {
       case HashCommand.Length length ->
           Resp.integer(find(db, length.key()).map(RHash::size).orElse(0));
       case HashCommand.IncrBy incr -> incrementBy(db, incr);
+      case HashCommand.IncrByFloat incr -> incrementByFloat(db, incr);
+      case HashCommand.MultiSet set -> {
+        set(db, new HashCommand.Set(set.key(), set.entries()));
+        yield Resp.OK;
+      }
+      case HashCommand.ValueLength value -> {
+        final Bytes stored = read(db, value.key(), value.field());
+        yield Resp.integer(stored == null ? 0 : stored.length());
+      }
     };
   }
 
@@ -101,6 +114,25 @@ final class HashCommands {
     hash.put(command.field(), Bytes.of(result));
     db.put(command.key(), hash);
     return Resp.integer(result);
+  }
+
+  private Resp incrementByFloat(final Db db, final HashCommand.IncrByFloat command) {
+    final RHash hash = findOrNew(db, command.key());
+    final Bytes current = hash.get(command.field());
+    final Bytes result =
+        StringCommands.add(current == null ? BigDecimal.ZERO : parse(current), command.delta());
+    hash.put(command.field(), result);
+    db.put(command.key(), hash);
+    propagation.replaceWith("HSET", command.key(), command.field(), result);
+    return Resp.bulk(result);
+  }
+
+  private static BigDecimal parse(final Bytes stored) {
+    try {
+      return Arguments.decimal(stored);
+    } catch (final MuninnCommandException _) {
+      throw new MuninnCommandException("hash value is not a float");
+    }
   }
 
   private interface Collector {
