@@ -42,7 +42,7 @@ commands never interleave and the keyspace needs no locks.
 | **M0** (done) | Build and guardrails |
 | **M1** (done) | Keyspace and strings |
 | **M2** (done) | Collections and encodings |
-| M3 | RESP2 codec and server |
+| **M3** (done) | RESP2 codec and server |
 | M4 | Full data-type commands |
 | M5 | Expiration |
 | M6 | Eviction |
