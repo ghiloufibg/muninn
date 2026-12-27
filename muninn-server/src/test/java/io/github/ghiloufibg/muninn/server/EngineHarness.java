@@ -22,8 +22,9 @@ final class EngineHarness {
   private final List<String> log = new ArrayList<>();
   private long now = 1_000;
   private boolean writable = true;
+  private boolean clockAdvancesWhenRead;
   private final Keyspace keyspace =
-      new Keyspace(2, EncodingLimits.DEFAULT, () -> Instant.ofEpochMilli(now), new Random(1));
+      new Keyspace(2, EncodingLimits.DEFAULT, this::readClock, new Random(1));
   private final CommandEngine engine =
       new CommandEngine(
           keyspace,
@@ -59,6 +60,15 @@ final class EngineHarness {
     now += millis;
     engine.releaseTimedOut();
     engine.endBatch();
+  }
+
+  /** Mimics time passing while a command runs. */
+  void advanceClockWhenRead() {
+    clockAdvancesWhenRead = true;
+  }
+
+  private Instant readClock() {
+    return Instant.ofEpochMilli(clockAdvancesWhenRead ? now++ : now);
   }
 
   void refuseLogWrites() {

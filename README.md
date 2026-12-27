@@ -5,7 +5,7 @@ high-throughput single-process database works. It is not a drop-in Redis replace
 
 ## Status
 
-Milestones marked done in the roadmap are implemented and tested.
+Version 1.0. Every numbered milestone in the roadmap is implemented and tested.
 
 ## Getting started
 
@@ -17,14 +17,41 @@ mvn verify                            # format check, Checkstyle, build, tests
 mvn fmt:format                        # apply Google Java Format
 ```
 
+The build produces a single runnable jar. Any RESP2 client works too, including `redis-cli`.
+
+```sh
+java -jar muninn-cli/target/muninn.jar server --port 6379 --appendonly yes
+java -jar muninn-cli/target/muninn.jar cli SET greeting "hello"
+java -jar muninn-cli/target/muninn.jar cli          # interactive
+```
+
+Settings can also come from a file with one `name value` per line, passed as the first argument to
+`server`. `CONFIG GET *` lists all of them. Muninn has no authentication or TLS, so it listens on
+`127.0.0.1` unless `--bind` says otherwise.
+
+## Commands
+
+| Group | Commands |
+|---|---|
+| Strings | `GET`, `GETDEL`, `SET`, `SETEX`, `PSETEX`, `SETNX`, `MGET`, `MSET`, `APPEND`, `STRLEN`, `GETRANGE`, `SETRANGE`, `INCR`, `DECR`, `INCRBY`, `DECRBY`, `INCRBYFLOAT` |
+| Lists | `LPUSH`, `RPUSH`, `LPUSHX`, `RPUSHX`, `LPOP`, `RPOP`, `BLPOP`, `BRPOP`, `LLEN`, `LINDEX`, `LSET`, `LRANGE`, `LTRIM`, `LINSERT`, `LREM` |
+| Hashes | `HSET`, `HSETNX`, `HGET`, `HMGET`, `HGETALL`, `HKEYS`, `HVALS`, `HDEL`, `HEXISTS`, `HLEN`, `HINCRBY` |
+| Sets | `SADD`, `SREM`, `SMEMBERS`, `SISMEMBER`, `SCARD`, `SPOP`, `SRANDMEMBER`, `SINTER`, `SUNION`, `SDIFF` |
+| Sorted sets | `ZADD`, `ZINCRBY`, `ZREM`, `ZSCORE`, `ZRANK`, `ZREVRANK`, `ZCARD`, `ZCOUNT`, `ZRANGE`, `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREVRANGEBYSCORE`, `ZPOPMIN`, `ZPOPMAX` |
+| Keys | `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `KEYS`, `RANDOMKEY`, `RENAME`, `RENAMENX`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `TTL`, `PTTL`, `PERSIST`, `OBJECT` |
+| Transactions | `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` |
+| Pub/sub | `SUBSCRIBE`, `PSUBSCRIBE`, `UNSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBLISH` |
+| Server | `PING`, `ECHO`, `QUIT`, `SELECT`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `INFO`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `SHUTDOWN`, `LASTSAVE`, `CONFIG`, `COMMAND` |
+
 ## Concurrency model
 
-I/O is concurrent, mutation is serial. Each connection gets a virtual thread that reads, parses and
-encodes. Parsed commands are queued to a single execution thread that owns all mutable state, so
-commands never interleave and the keyspace needs no locks.
+I/O is concurrent, mutation is serial. Each connection gets two virtual threads, one that reads and
+parses, and one that encodes and writes. Parsed commands are queued to a single execution thread
+that owns all mutable state, so commands never interleave and the keyspace needs no locks. Time
+stands still while a command runs, so no key can expire halfway through it.
 
-Waiting never happens on that thread. A client blocked in `BLPOP` is only an entry in a per-key queue
-that a later write wakes up. A subscriber that falls too far behind is disconnected.
+Waiting never happens on that thread. A client blocked in `BLPOP` is only an entry in a per-key
+queue that a later write wakes up. A subscriber that falls too far behind is disconnected.
 
 ## Modules
 
@@ -53,15 +80,60 @@ that a later write wakes up. A subscriber that falls too far behind is disconnec
 | **M8** (done) | Append-only file |
 | **M9** (done) | Transactions |
 | **M10** (done) | Pub/sub and blocking commands |
-| M11 | Hardening, benchmarks and v1.0 |
+| **M11** (done) | Hardening, benchmarks and v1.0 |
 | Later | RESP3, keyspace notifications, replication, off-heap storage |
 
+## Design decisions
+
+- **One execution thread instead of locks.** Transactions, `WATCH`, expiry and blocking commands are
+  simple because nothing runs in between. The cost is that one core bounds all command execution.
+- **Replies wait for the log.** A batch of commands is executed, written to the append-only file in
+  one go, and only then answered. This is what makes `appendfsync always` affordable.
+- **Logs hold effects, not requests.** Relative expiries become absolute, `SPOP` becomes `SREM`, and
+  expired or evicted keys become `DEL`, so replaying gives the same state at any later time.
+- **Sizes are estimated.** The JVM does not expose the memory of an object graph, so `maxmemory`
+  works on a running estimate, checked against real measurements below.
+- **A failing disk is never hidden.** Under `always` the server stops rather than acknowledge a
+  write it cannot keep. Under the other policies it refuses changes until the log is writable again.
+
+### Differences from Redis
+
+- RESP2 only, and no Lua, streams, clustering, replication, authentication or `SCAN`.
+- Snapshot files use their own format and cannot be exchanged with Redis.
+- `INCRBYFLOAT` is exact, and doubles print in their shortest form.
+- `SUBSCRIBE` is refused inside `MULTI`.
+- When the append-only file is first turned on, it starts with the snapshot's data.
+
 ## Measurements
+
+### Throughput compared with Redis
+
+`redis-benchmark` with 50 clients and 100-byte values, against a warmed-up Muninn and Redis 7.0.15,
+both without persistence. Client and server share four virtual CPUs and each figure is a single run,
+so small differences mean little. Requests per second in thousands, and 99th percentile in ms.
+
+| Command | Muninn | p99 | Redis | p99 | Muninn, 16 pipelined | p99 | Redis, 16 pipelined | p99 |
+|---|---|---|---|---|---|---|---|---|
+| `SET` | 141 | 0.5 | 182 | 0.2 | 1,000 | 2.2 | 887 | 1.6 |
+| `GET` | 135 | 0.4 | 180 | 0.2 | 1,008 | 2.9 | 966 | 1.0 |
+| `INCR` | 138 | 0.4 | 177 | 0.3 | 1,136 | 0.9 | 1,156 | 0.8 |
+| `LPUSH` | 138 | 0.4 | 160 | 0.2 | 1,028 | 1.3 | 1,600 | 0.6 |
+| `RPOP` | 132 | 0.4 | 154 | 0.2 | 1,449 | 1.3 | 1,575 | 0.6 |
+| `HSET` | 139 | 0.4 | 180 | 0.2 | 1,075 | 1.2 | 1,010 | 1.2 |
+| `ZADD` | 133 | 0.7 | 197 | 0.3 | 210 | 5.4 | 443 | 2.1 |
+| `LRANGE_100` | 82 | 0.5 | 103 | 0.3 | 166 | 5.2 | 151 | 3.9 |
+
+- Without pipelining, both spend most of their time in the kernel. Muninn hands every request from
+  one thread to another and back, which costs it up to a third of the throughput.
+- With pipelining, simple commands are on par or faster, as parsing and encoding run in parallel.
+  Redis stays clearly ahead for `LPUSH`, and is twice as fast at `ZADD`.
+- Tail latency is where Redis wins consistently. Its slowest request took under 8 ms in every test,
+  while Muninn reached 39 ms, most likely because of garbage collection.
 
 ### Memory per encoding
 
 Heap bytes per entry for 10,000 collections of 100 small entries each, next to the store's own
-estimate, which is what `maxmemory` will use. Reproduce with `EncodingMemoryReport`.
+estimate, which is what `maxmemory` uses. Reproduce with `EncodingMemoryReport`.
 
 | Collection | Compact encoding | Measured | Estimated | Full encoding | Measured | Estimated |
 |---|---|---|---|---|---|---|

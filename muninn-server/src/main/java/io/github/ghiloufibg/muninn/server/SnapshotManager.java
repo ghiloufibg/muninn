@@ -5,6 +5,7 @@ import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
 import io.github.ghiloufibg.muninn.persistence.ChunkedBuffer;
 import io.github.ghiloufibg.muninn.persistence.SnapshotEncoder;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
+import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -93,17 +94,19 @@ final class SnapshotManager {
     }
   }
 
-  void saveOnShutdown() {
-    if (!savePoints.isEnabled() || unsavedMutations() == 0) {
-      return;
-    }
-    // A running save shares the temporary file, and its result can no longer be reported.
+  /** Saves for the last time. Throws if that fails, so that the shutdown can be called off. */
+  void saveBeforeShutdown(final ServerCommand.SaveMode mode) {
+    final boolean wanted =
+        switch (mode) {
+          case NEVER -> false;
+          case ALWAYS -> true;
+          case IF_CONFIGURED -> savePoints.isEnabled() && unsavedMutations() > 0;
+        };
+    // A running save shares the temporary file, so it has to finish first.
     backgroundSave.join();
     saving = false;
-    try {
+    if (wanted) {
       saveNow();
-    } catch (final MuninnPersistenceException failure) {
-      LOG.error("Could not save on shutdown", failure);
     }
   }
 

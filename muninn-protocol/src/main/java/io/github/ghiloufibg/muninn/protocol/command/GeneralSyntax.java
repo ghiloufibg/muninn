@@ -20,6 +20,17 @@ final class GeneralSyntax {
     defineKeys(table);
   }
 
+  private static Command shutdown(final List<Bytes> args) {
+    if (args.isEmpty()) {
+      return new ServerCommand.Shutdown(ServerCommand.SaveMode.IF_CONFIGURED);
+    }
+    return switch (Arguments.keyword(args.getFirst())) {
+      case "SAVE" -> new ServerCommand.Shutdown(ServerCommand.SaveMode.ALWAYS);
+      case "NOSAVE" -> new ServerCommand.Shutdown(ServerCommand.SaveMode.NEVER);
+      default -> throw Arguments.syntaxError();
+    };
+  }
+
   private static void definePubSub(final CommandTable table) {
     table.define(
         "SUBSCRIBE",
@@ -79,6 +90,7 @@ final class GeneralSyntax {
     table.define("SAVE", 0, _ -> new ServerCommand.Save(false));
     table.define("BGSAVE", 0, _ -> new ServerCommand.Save(true));
     table.define("BGREWRITEAOF", 0, _ -> new ServerCommand.RewriteLog());
+    table.define("SHUTDOWN", 0, 1, GeneralSyntax::shutdown);
     table.define("LASTSAVE", 0, _ -> new ServerCommand.LastSave());
     table.define("CONFIG", 2, UNLIMITED, GeneralSyntax::config);
     table.define("COMMAND", 0, UNLIMITED, _ -> new ServerCommand.DescribeCommands());

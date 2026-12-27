@@ -43,6 +43,10 @@ final class ExecutionLoop {
   /** Finishes the tasks already queued, then stops. */
   void stop() {
     submit(() -> running = false);
+    awaitStop();
+  }
+
+  void awaitStop() {
     try {
       thread.join();
     } catch (final InterruptedException _) {
@@ -53,7 +57,7 @@ final class ExecutionLoop {
   private void run(final CommandEngine engine) {
     final List<Runnable> batch = new ArrayList<>(MAX_BATCH);
     long nextTick = System.nanoTime() + TICK_NANOS;
-    while (running && !engine.hasFailed()) {
+    while (running && !engine.hasFailed() && !engine.isShuttingDown()) {
       waitForTask(nanosUntilWork(engine, nextTick)).ifPresent(batch::add);
       queue.drainTo(batch, MAX_BATCH - batch.size());
       batch.forEach(ExecutionLoop::runSafely);

@@ -7,6 +7,7 @@ import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ListCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SubscriptionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.TransactionCommand;
 import io.github.ghiloufibg.muninn.store.Db;
@@ -55,6 +56,7 @@ final class CommandEngine {
   private final Set<Session> sessions = new LinkedHashSet<>();
   private final List<Runnable> deliveries = new ArrayList<>();
   private boolean failed;
+  private boolean shuttingDown;
   private long processedCommands;
 
   CommandEngine(
@@ -131,7 +133,7 @@ final class CommandEngine {
     Optional<BlockedClients.Waiter> waiter = blocked.nextTimedOut(now);
     while (waiter.isPresent()) {
       release(waiter.get().session(), Resp.NullReply.ARRAY);
-      settle();
+      keyspace.atOneInstant(this::settle);
       waiter = blocked.nextTimedOut(now);
     }
   }
@@ -160,6 +162,10 @@ final class CommandEngine {
     return failed;
   }
 
+  boolean isShuttingDown() {
+    return shuttingDown;
+  }
+
   /** Periodic work, run between commands. */
   void tick() {
     expiryCycle.run(EXPIRY_BUDGET);
@@ -172,20 +178,33 @@ final class CommandEngine {
     List.copyOf(sessions).forEach(this::disconnect);
     endBatch();
     mutationLog.close();
-    snapshots.saveOnShutdown();
+    if (!shuttingDown) {
+      saveOnClose();
+    }
+  }
+
+  private void saveOnClose() {
+    try {
+      snapshots.saveBeforeShutdown(ServerCommand.SaveMode.IF_CONFIGURED);
+    } catch (final MuninnPersistenceException failure) {
+      LOG.error("Could not save on shutdown", failure);
+    }
   }
 
   /** Runs a client's task now, or once the client is no longer blocked. */
   private void inTurn(final Session session, final Runnable task) {
-    if (session.isClosing()) {
+    if (session.isClosing() || shuttingDown) {
       return;
     }
     if (blocked.isBlocked(session)) {
       session.deferredRequests().add(task);
       return;
     }
-    task.run();
-    settle();
+    keyspace.atOneInstant(
+        () -> {
+          task.run();
+          settle();
+        });
   }
 
   /** Lets every client continue that the last command unblocked, directly or indirectly. */
@@ -257,6 +276,9 @@ final class CommandEngine {
           && reply == Resp.NullReply.ARRAY
           && request.command() instanceof ListCommand.BlockingPop pop) {
         blocked.block(session, pop, nanoTime.getAsLong());
+      } else if (request.command() instanceof ServerCommand.Shutdown && reply == Resp.OK) {
+        // As in Redis, success shows only by the connection closing.
+        shuttingDown = true;
       } else {
         reply(session, reply);
       }

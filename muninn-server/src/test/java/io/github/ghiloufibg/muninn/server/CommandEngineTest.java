@@ -161,6 +161,25 @@ class CommandEngineTest {
     assertThat(replies.getLast()).asString().contains("EXECABORT");
   }
 
+  @Test
+  void a_key_never_expires_halfway_through_a_command() {
+    harness.advanceClockWhenRead();
+    for (int lifetime = 1; lifetime <= 40; lifetime++) {
+      run("RPUSH from a");
+      run("PEXPIRE from " + lifetime);
+      run("RPUSH from b");
+      run("RENAME from to");
+      assertThat(replies.getLast()).asString().doesNotContain("internal error");
+      run("PTTL to");
+      // Losing the expiry would show as -1. A push after expiry starts a new list without one.
+      if (replies.getLast().equals(Resp.integer(-1))) {
+        run("LLEN to");
+        assertThat(replies.getLast()).as("lifetime %d", lifetime).isEqualTo(Resp.integer(1));
+      }
+      run("DEL from to");
+    }
+  }
+
   private void run(final String command) {
     client.run(command);
   }

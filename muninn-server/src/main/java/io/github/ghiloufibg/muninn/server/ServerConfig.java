@@ -30,6 +30,7 @@ public record ServerConfig(
     FsyncPolicy fsyncPolicy,
     long minimumRewriteSize,
     long maxPushBytes,
+    int maxClients,
     Map<String, String> settings) {
 
   private static final Map<String, String> DEFAULTS =
@@ -47,6 +48,7 @@ public record ServerConfig(
           Map.entry("dbfilename", "dump.muninn"),
           Map.entry("save", "3600 1 300 100 60 10000"),
           Map.entry("pubsub-output-limit", "32mb"),
+          Map.entry("maxclients", "10000"),
           Map.entry("appendonly", "no"),
           Map.entry("appendfilename", "appendonly.aof"),
           Map.entry("appendfsync", "everysec"),
@@ -89,6 +91,7 @@ public record ServerConfig(
         parseFsync(settings.get("appendfsync")),
         parseMemory(settings.get("auto-aof-rewrite-min-size")),
         parseMemory(settings.get("pubsub-output-limit")),
+        integer(settings, "maxclients", 1, 1_000_000),
         Map.copyOf(settings));
   }
 

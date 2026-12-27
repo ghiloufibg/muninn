@@ -1,6 +1,7 @@
 package io.github.ghiloufibg.muninn.store;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import java.time.Instant;
 import java.time.InstantSource;
 import java.util.List;
 import java.util.random.RandomGenerator;
@@ -16,6 +17,7 @@ public final class Keyspace {
 
   private RemovalListener removalListener = (_, _, _) -> {};
   private WriteListener writeListener = (_, _) -> {};
+  private Instant frozenTime;
   private boolean expirySuspended;
   private long usedBytes;
   private long lastVersion;
@@ -28,7 +30,7 @@ public final class Keyspace {
       final InstantSource clock,
       final RandomGenerator random) {
     this.encodingLimits = encodingLimits;
-    this.clock = clock;
+    this.clock = () -> frozenTime == null ? clock.instant() : frozenTime;
     this.random = random;
     this.databases =
         IntStream.range(0, databaseCount).mapToObj(index -> new Db(index, this)).toList();
@@ -48,6 +50,19 @@ public final class Keyspace {
 
   public InstantSource clock() {
     return clock;
+  }
+
+  /**
+   * Runs an action during which time stands still. Otherwise a key could expire between two steps
+   * of one command, leaving it half done.
+   */
+  public void atOneInstant(final Runnable action) {
+    frozenTime = clock.instant();
+    try {
+      action.run();
+    } finally {
+      frozenTime = null;
+    }
   }
 
   public RandomGenerator random() {

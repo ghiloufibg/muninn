@@ -24,6 +24,14 @@ public sealed interface ServerCommand extends Command {
 
   record Publish(Bytes channel, Bytes message) implements ServerCommand {}
 
+  enum SaveMode {
+    IF_CONFIGURED,
+    ALWAYS,
+    NEVER
+  }
+
+  record Shutdown(SaveMode saveMode) implements ServerCommand, NotInTransactions {}
+
   record LastSave() implements ServerCommand {}
 
   /** Clients such as redis-cli probe this on connect; Muninn publishes no command table. */

@@ -9,7 +9,11 @@ import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.InstantSource;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.random.RandomGenerator;
@@ -20,6 +24,9 @@ public final class MuninnServer implements AutoCloseable {
 
   private static final Logger LOG = LoggerFactory.getLogger(MuninnServer.class);
   private static final int BACKLOG = 1024;
+  private static final Duration DRAIN_PATIENCE = Duration.ofSeconds(2);
+  private static final byte[] TOO_MANY_CLIENTS =
+      "-ERR max number of clients reached\r\n".getBytes(StandardCharsets.US_ASCII);
 
   private final ServerConfig config;
   private final RespLimits limits;
@@ -29,6 +36,7 @@ public final class MuninnServer implements AutoCloseable {
   private final ExecutorService background = daemonExecutor("muninn-background");
   // Separate, so that a long snapshot write cannot delay the sync that is due every second.
   private final ExecutorService syncing = daemonExecutor("muninn-sync");
+  private final Set<ClientConnection> connections = ConcurrentHashMap.newKeySet();
   private final ServerSocket serverSocket;
 
   private MuninnServer(final ServerConfig config, final InstantSource clock) throws IOException {
@@ -88,6 +96,23 @@ public final class MuninnServer implements AutoCloseable {
   public void close() {
     stopAccepting();
     loop.stop();
+    releaseResources();
+  }
+
+  /**
+   * Waits until a client or a disk failure stops the server. Returns false if it had to stop
+   * because writes could no longer be made durable.
+   */
+  public boolean awaitStop() {
+    loop.awaitStop();
+    releaseResources();
+    return !engine.hasFailed();
+  }
+
+  private void releaseResources() {
+    final long deadline = System.nanoTime() + DRAIN_PATIENCE.toNanos();
+    connections.forEach(
+        connection -> connection.finish(Duration.ofNanos(deadline - System.nanoTime())));
     background.close();
     syncing.close();
   }
@@ -125,7 +150,19 @@ public final class MuninnServer implements AutoCloseable {
   }
 
   private void accept(final Socket socket) throws IOException {
+    if (connections.size() >= config.maxClients()) {
+      try (socket) {
+        socket.getOutputStream().write(TOO_MANY_CLIENTS);
+      }
+      return;
+    }
     socket.setTcpNoDelay(true);
-    new ClientConnection(socket, parser, limits, config.maxPushBytes(), loop, engine).start();
+    final ClientConnection connection =
+        new ClientConnection(socket, parser, limits, config.maxPushBytes(), loop, engine);
+    connections.add(connection);
+    connection.start(() -> connections.remove(connection));
+    if (serverSocket.isClosed()) {
+      connection.finish(Duration.ZERO);
+    }
   }
 }

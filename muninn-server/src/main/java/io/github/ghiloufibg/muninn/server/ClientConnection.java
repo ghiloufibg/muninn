@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
@@ -52,6 +53,7 @@ final class ClientConnection implements ReplyChannel {
   private final Semaphore requestSlots = new Semaphore(MAX_REQUESTS_IN_FLIGHT);
   private final AtomicLong pendingPushBytes = new AtomicLong();
   private volatile boolean writerDone;
+  private Thread writer;
   private boolean overflowed;
 
   ClientConnection(
@@ -69,10 +71,18 @@ final class ClientConnection implements ReplyChannel {
     this.engine = engine;
   }
 
-  void start() {
+  /** Starts serving the client, and calls back once the connection is closed. */
+  void start(final Runnable onClosed) {
     loop.submit(() -> engine.connect(session));
     Thread.ofVirtual().name("muninn-reader").start(this::readRequests);
-    Thread.ofVirtual().name("muninn-writer").start(this::writeReplies);
+    writer =
+        Thread.ofVirtual()
+            .name("muninn-writer")
+            .start(
+                () -> {
+                  writeReplies();
+                  onClosed.run();
+                });
   }
 
   @Override
@@ -158,6 +168,18 @@ final class ClientConnection implements ReplyChannel {
         pendingPushBytes.addAndGet(-push.bytes());
       }
       case Outgoing.Close _ -> throw new IllegalArgumentException("nothing to encode");
+    }
+  }
+
+  /** Gives the replies already sent some time to reach the client, then closes regardless. */
+  void finish(final Duration patience) {
+    try {
+      if (!patience.isPositive() || !writer.join(patience)) {
+        closeNow();
+      }
+    } catch (final InterruptedException _) {
+      Thread.currentThread().interrupt();
+      closeNow();
     }
   }
 

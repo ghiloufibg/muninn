@@ -58,6 +58,10 @@ final class ServerCommands {
       }
       case ServerCommand.Publish publish ->
           Resp.integer(pubSub.publish(publish.channel(), publish.message()));
+      case ServerCommand.Shutdown shutdown -> {
+        snapshots.saveBeforeShutdown(shutdown.saveMode());
+        yield Resp.OK;
+      }
       case ServerCommand.LastSave _ -> Resp.integer(snapshots.lastSaveSeconds());
       case ServerCommand.DescribeCommands _ -> Resp.array();
     };
