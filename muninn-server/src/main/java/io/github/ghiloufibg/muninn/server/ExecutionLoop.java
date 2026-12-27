@@ -23,8 +23,16 @@ final class ExecutionLoop {
   private Thread thread;
   private boolean running = true;
 
-  void start(final CommandEngine engine) {
-    thread = Thread.ofPlatform().name("muninn-execution").start(() -> run(engine));
+  /** Runs until stopped or until the engine fails, then calls back from this thread. */
+  void start(final CommandEngine engine, final Runnable onStopped) {
+    thread =
+        Thread.ofPlatform()
+            .name("muninn-execution")
+            .start(
+                () -> {
+                  run(engine);
+                  onStopped.run();
+                });
   }
 
   void submit(final Runnable task) {
@@ -44,7 +52,7 @@ final class ExecutionLoop {
   private void run(final CommandEngine engine) {
     final List<Runnable> batch = new ArrayList<>(MAX_BATCH);
     long nextTick = System.nanoTime() + TICK_NANOS;
-    while (running) {
+    while (running && !engine.hasFailed()) {
       waitForTask(nextTick - System.nanoTime()).ifPresent(batch::add);
       queue.drainTo(batch, MAX_BATCH - batch.size());
       batch.forEach(ExecutionLoop::runSafely);

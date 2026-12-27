@@ -17,7 +17,7 @@ public sealed interface StringCommand extends Command {
 
   record Get(Bytes key) implements StringCommand {}
 
-  record GetDel(Bytes key) implements StringCommand {}
+  record GetDel(Bytes key) implements StringCommand, ChangesData {}
 
   /** Without a new expiry the old one is dropped, unless {@code keepExpiry} is set. */
   record Set(

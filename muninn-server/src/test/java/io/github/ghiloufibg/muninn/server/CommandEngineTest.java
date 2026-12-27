@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -24,6 +25,7 @@ class CommandEngineTest {
   private final List<String> log = new ArrayList<>();
   private final List<Resp> replies = new ArrayList<>();
   private long now = 1_000;
+  private boolean writable = true;
   private final Keyspace keyspace =
       new Keyspace(2, EncodingLimits.DEFAULT, () -> Instant.ofEpochMilli(now), new Random(1));
   private final CommandEngine engine =
@@ -36,7 +38,7 @@ class CommandEngineTest {
               SavePoints.parse(""),
               Runnable::run,
               Runnable::run),
-          (database, command) -> log.add(database + " " + text(command)));
+          new RecordingLog());
   private final Session session = new Session(new RecordingChannel());
 
   @Test
@@ -121,6 +123,68 @@ class CommandEngineTest {
     assertThat(replies.getLast()).isEqualTo(Resp.OK);
   }
 
+  @Test
+  void changes_are_refused_while_the_log_cannot_be_written() {
+    run("SET k v");
+    writable = false;
+
+    run("DEL k");
+    assertThat(replies.getLast()).asString().contains("MISCONF");
+    run("GET k");
+    assertThat(replies.getLast()).isEqualTo(Resp.bulk("v"));
+  }
+
+  @Test
+  void a_transaction_is_logged_as_one_unit_and_only_if_it_changes_data() {
+    run("MULTI");
+    run("GET k");
+    run("EXEC");
+    assertThat(log).isEmpty();
+
+    run("MULTI");
+    run("GET k");
+    run("SET k 1");
+    run("SELECT 1");
+    run("INCR k");
+    run("EXEC");
+    assertThat(log).containsExactly("0 MULTI", "0 SET k 1", "1 INCR k", "1 EXEC");
+  }
+
+  @Test
+  void a_watched_key_that_expires_aborts_the_transaction() {
+    run("SET k v PX 10");
+    run("WATCH k");
+    now += 10;
+    run("MULTI");
+    run("SET other v");
+    run("EXEC");
+
+    assertThat(replies.getLast()).isEqualTo(Resp.NullReply.ARRAY);
+    assertThat(keyspace.db(0).contains(Bytes.of("other"))).isFalse();
+  }
+
+  @Test
+  void a_transaction_that_does_not_fit_in_memory_runs_nothing() {
+    run("SET k v");
+    run("CONFIG SET maxmemory 1");
+    run("MULTI");
+    run("DEL k");
+    run("SET k2 v");
+    run("EXEC");
+
+    assertThat(replies.getLast()).asString().contains("OOM");
+    assertThat(keyspace.db(0).contains(Bytes.of("k"))).isTrue();
+  }
+
+  @Test
+  void saving_inside_a_transaction_is_refused() {
+    run("MULTI");
+    run("BGREWRITEAOF");
+    assertThat(replies.getLast()).asString().contains("not allowed inside a transaction");
+    run("EXEC");
+    assertThat(replies.getLast()).asString().contains("EXECABORT");
+  }
+
   private void run(final String command) {
     final List<Bytes> arguments = Stream.of(command.split(" ")).map(Bytes::of).toList();
     engine.handle(session, new CommandEngine.Request(parser.parse(arguments), arguments));
@@ -140,5 +204,35 @@ class CommandEngineTest {
 
     @Override
     public void closeAfterReplies() {}
+  }
+
+  private final class RecordingLog implements MutationLog {
+
+    @Override
+    public void append(final int database, final List<Bytes> command) {
+      log.add(database + " " + text(command));
+    }
+
+    @Override
+    public void flush() {}
+
+    @Override
+    public void tick() {}
+
+    @Override
+    public boolean isWritable() {
+      return writable;
+    }
+
+    @Override
+    public void rewrite() {}
+
+    @Override
+    public Map<String, Object> describe() {
+      return Map.of();
+    }
+
+    @Override
+    public void close() {}
   }
 }

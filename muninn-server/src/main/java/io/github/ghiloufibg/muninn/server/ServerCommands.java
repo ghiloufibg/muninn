@@ -12,12 +12,15 @@ final class ServerCommands {
   private final ServerInfo info;
   private final ConfigRegistry config;
   private final SnapshotManager snapshots;
+  private final MutationLog mutationLog;
 
   ServerCommands(
       final Keyspace keyspace,
       final ServerInfo info,
       final ConfigRegistry config,
-      final SnapshotManager snapshots) {
+      final SnapshotManager snapshots,
+      final MutationLog mutationLog) {
+    this.mutationLog = mutationLog;
     this.snapshots = snapshots;
     this.config = config;
     this.keyspace = keyspace;
@@ -46,6 +49,10 @@ final class ServerCommands {
         yield Resp.OK;
       }
       case ServerCommand.Save save -> save(save.inBackground());
+      case ServerCommand.RewriteLog _ -> {
+        mutationLog.rewrite();
+        yield new Resp.SimpleString("Background append only file rewriting started");
+      }
       case ServerCommand.LastSave _ -> Resp.integer(snapshots.lastSaveSeconds());
       case ServerCommand.DescribeCommands _ -> Resp.array();
     };

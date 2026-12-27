@@ -1,0 +1,81 @@
+package io.github.ghiloufibg.muninn.server;
+
+import io.github.ghiloufibg.muninn.client.MuninnClient;
+import io.github.ghiloufibg.muninn.protocol.Resp;
+import java.util.List;
+import java.util.Random;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+/** Random changes across every data type, and a readable dump to compare the outcome. */
+final class RandomCommands {
+
+  private static final int KEYS_PER_TYPE = 6;
+
+  private final Random random;
+
+  RandomCommands(final long seed) {
+    this.random = new Random(seed);
+  }
+
+  String[] next() {
+    final String key = Integer.toString(random.nextInt(KEYS_PER_TYPE));
+    final String item = Integer.toString(random.nextInt(300));
+    final String command =
+        switch (random.nextInt(24)) {
+          case 0 -> "SET s" + key + " " + item;
+          case 1 -> "SET s" + key + " " + item + " EX 10000";
+          case 2 -> "INCRBYFLOAT s" + key + " 0.1";
+          case 3 -> "APPEND s" + key + " " + item;
+          case 4 -> "GETDEL s" + key;
+          case 5, 6 -> "RPUSH l" + key + " " + item + " x" + item;
+          case 7 -> "LPUSH l" + key + " " + "long".repeat(30);
+          case 8 -> "LPOP l" + key + " 2";
+          case 9 -> "LREM l" + key + " 1 " + item;
+          case 10 -> "LTRIM l" + key + " 1 200";
+          case 11, 12 -> "HSET h" + key + " f" + item + " " + item + " g" + item + " v";
+          case 13 -> "HDEL h" + key + " f" + item;
+          case 14 -> "HINCRBY h" + key + " n" + item + " 5";
+          case 15, 16 -> "SADD t" + key + " " + item;
+          case 17 -> "SADD t" + key + " m" + item;
+          case 18 -> "SPOP t" + key + " 3";
+          case 19, 20 -> "ZADD z" + key + " " + item + ".5 m" + item;
+          case 21 -> "ZPOPMIN z" + key;
+          case 22 -> "RENAME s" + key + " s" + random.nextInt(KEYS_PER_TYPE);
+          default -> "EXPIRE " + "lhtz".charAt(random.nextInt(4)) + key + " 10000";
+        };
+    return command.split(" ");
+  }
+
+  static String dump(final MuninnClient client) {
+    final TreeMap<String, String> contents = new TreeMap<>();
+    for (final Resp element : ((Resp.ArrayReply) client.call("KEYS", "*")).elements()) {
+      final String key = ((Resp.BulkString) element).value().toString();
+      final Resp value =
+          switch (key.charAt(0)) {
+            case 's' -> client.call("GET", key);
+            case 'l' -> client.call("LRANGE", key, "0", "-1");
+            case 'h' -> client.call("HGETALL", key);
+            case 't' -> client.call("SMEMBERS", key);
+            default -> client.call("ZRANGE", key, "0", "-1", "WITHSCORES");
+          };
+      final boolean expires = !client.call("TTL", key).equals(Resp.integer(-1));
+      contents.put(key, (expires ? "expires " : "stays ") + normalize(key, value));
+    }
+    return contents.toString();
+  }
+
+  // Tables iterate in an order that depends on their history, which is not part of the data.
+  private static String normalize(final String key, final Resp value) {
+    if (key.charAt(0) != 'h' && key.charAt(0) != 't') {
+      return value.toString();
+    }
+    final int step = key.charAt(0) == 'h' ? 2 : 1;
+    final List<Resp> elements = ((Resp.ArrayReply) value).elements();
+    final TreeSet<String> sorted = new TreeSet<>();
+    for (int i = 0; i < elements.size(); i += step) {
+      sorted.add(elements.subList(i, i + step).toString());
+    }
+    return sorted.toString();
+  }
+}

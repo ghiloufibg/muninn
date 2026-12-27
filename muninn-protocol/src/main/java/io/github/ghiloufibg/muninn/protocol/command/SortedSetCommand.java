@@ -26,7 +26,7 @@ public sealed interface SortedSetCommand extends Command {
 
   record IncrBy(Bytes key, double delta, Bytes member) implements SortedSetCommand, GrowsMemory {}
 
-  record Remove(Bytes key, List<Bytes> members) implements SortedSetCommand {}
+  record Remove(Bytes key, List<Bytes> members) implements SortedSetCommand, ChangesData {}
 
   record Score(Bytes key, Bytes member) implements SortedSetCommand {}
 
@@ -43,5 +43,6 @@ public sealed interface SortedSetCommand extends Command {
       Bytes key, ScoreRange range, boolean reversed, boolean withScores, Limit limit)
       implements SortedSetCommand {}
 
-  record Pop(Bytes key, boolean highest, OptionalInt count) implements SortedSetCommand {}
+  record Pop(Bytes key, boolean highest, OptionalInt count)
+      implements SortedSetCommand, ChangesData {}
 }

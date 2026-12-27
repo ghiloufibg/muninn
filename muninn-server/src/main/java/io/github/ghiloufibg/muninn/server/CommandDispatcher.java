@@ -11,6 +11,7 @@ import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SetCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SortedSetCommand;
 import io.github.ghiloufibg.muninn.protocol.command.StringCommand;
+import io.github.ghiloufibg.muninn.protocol.command.TransactionCommand;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 
@@ -38,11 +39,21 @@ final class CommandDispatcher {
     this.sortedSets = new SortedSetCommands(keyspace);
   }
 
+  /** Logs hold only commands that change data, and none of those need a live server. */
+  static CommandDispatcher forReplay(final Keyspace keyspace) {
+    return new CommandDispatcher(
+        new ServerCommands(keyspace, new ServerInfo(), null, null, null),
+        keyspace,
+        new Propagation());
+  }
+
   Resp dispatch(final Session session, final Command command) {
     final Db db = keyspace.db(session.database());
     return switch (command) {
       case ConnectionCommand connection -> dispatchConnection(session, connection);
       case ServerCommand serverCommand -> server.execute(db, serverCommand);
+      case TransactionCommand _ ->
+          throw new IllegalArgumentException("transactions are controlled by the engine");
       case KeyCommand key -> keys.execute(db, key);
       case StringCommand string -> strings.execute(db, string);
       case ListCommand list -> lists.execute(db, list);

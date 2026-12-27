@@ -3,6 +3,7 @@ package io.github.ghiloufibg.muninn.server;
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
+import io.github.ghiloufibg.muninn.persistence.FsyncPolicy;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
 import io.github.ghiloufibg.muninn.store.EvictionPolicy;
 import java.nio.file.Files;
@@ -24,6 +25,10 @@ public record ServerConfig(
     EvictionPolicy evictionPolicy,
     Path snapshotPath,
     SavePoints savePoints,
+    boolean appendOnly,
+    Path appendOnlyPath,
+    FsyncPolicy fsyncPolicy,
+    long minimumRewriteSize,
     Map<String, String> settings) {
 
   private static final Map<String, String> DEFAULTS =
@@ -39,7 +44,11 @@ public record ServerConfig(
           Map.entry("maxmemory-policy", "noeviction"),
           Map.entry("dir", "."),
           Map.entry("dbfilename", "dump.muninn"),
-          Map.entry("save", "3600 1 300 100 60 10000"));
+          Map.entry("save", "3600 1 300 100 60 10000"),
+          Map.entry("appendonly", "no"),
+          Map.entry("appendfilename", "appendonly.aof"),
+          Map.entry("appendfsync", "everysec"),
+          Map.entry("auto-aof-rewrite-min-size", "64mb"));
 
   private static final Pattern MEMORY_SIZE = Pattern.compile("(\\d{1,15})(|b|kb|mb|gb)");
 
@@ -73,6 +82,10 @@ public record ServerConfig(
         parsePolicy(settings.get("maxmemory-policy")),
         fileIn(settings, "dbfilename"),
         SavePoints.parse(settings.get("save")),
+        yesOrNo(settings, "appendonly"),
+        fileIn(settings, "appendfilename"),
+        parseFsync(settings.get("appendfsync")),
+        parseMemory(settings.get("auto-aof-rewrite-min-size")),
         Map.copyOf(settings));
   }
 
@@ -88,10 +101,24 @@ public record ServerConfig(
     return directory.resolve(name);
   }
 
+  private static boolean yesOrNo(final Map<String, String> settings, final String name) {
+    return switch (settings.get(name).toLowerCase(Locale.ROOT)) {
+      case "yes" -> true;
+      case "no" -> false;
+      default -> throw new MuninnCommandException("'" + name + "' must be yes or no");
+    };
+  }
+
+  static FsyncPolicy parseFsync(final String text) {
+    return FsyncPolicy.parse(text)
+        .orElseThrow(
+            () -> new MuninnCommandException("'appendfsync' must be always, everysec or no"));
+  }
+
   static long parseMemory(final String text) {
     final Matcher matcher = MEMORY_SIZE.matcher(text.toLowerCase(Locale.ROOT));
     if (!matcher.matches()) {
-      throw new MuninnCommandException("'maxmemory' must be a size such as 1048576 or 100mb");
+      throw new MuninnCommandException("'" + text + "' is not a size such as 1048576 or 100mb");
     }
     final int shift =
         switch (matcher.group(2)) {
@@ -102,7 +129,7 @@ public record ServerConfig(
         };
     final long amount = Long.parseLong(matcher.group(1));
     if (amount > Long.MAX_VALUE >> shift) {
-      throw new MuninnCommandException("'maxmemory' is too large");
+      throw new MuninnCommandException("'" + text + "' is too large");
     }
     return amount << shift;
   }

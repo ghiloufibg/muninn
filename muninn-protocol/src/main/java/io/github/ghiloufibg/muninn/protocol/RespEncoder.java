@@ -3,6 +3,7 @@ package io.github.ghiloufibg.muninn.protocol;
 import io.github.ghiloufibg.muninn.core.Bytes;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -43,6 +44,15 @@ public final class RespEncoder {
   /** Writes out and discards everything encoded so far. */
   public void drainTo(final OutputStream output) throws IOException {
     output.write(buffer, 0, length);
+    clear();
+  }
+
+  /** A read-only view, valid until the next change to this encoder. */
+  public ByteBuffer contents() {
+    return ByteBuffer.wrap(buffer, 0, length).asReadOnlyBuffer();
+  }
+
+  public void clear() {
     length = 0;
     if (buffer.length > MAX_RETAINED_CAPACITY) {
       buffer = new byte[INITIAL_CAPACITY];

@@ -47,8 +47,8 @@ commands never interleave and the keyspace needs no locks.
 | **M5** (done) | Expiration |
 | **M6** (done) | Eviction |
 | **M7** (done) | Snapshots |
-| M8 | Append-only file |
-| M9 | Transactions |
+| **M8** (done) | Append-only file |
+| **M9** (done) | Transactions |
 | M10 | Pub/sub and blocking commands |
 | M11 | Hardening, benchmarks and v1.0 |
 | Later | RESP3, keyspace notifications, replication, off-heap storage |
@@ -102,3 +102,25 @@ clients. Best of five runs with 100-byte values; reproduce with `SnapshotPauseRe
 The pause grows linearly, at roughly 0.1 ms per thousand keys, and the encoded copy briefly needs as
 much memory as the file. That is acceptable up to a few million keys. Beyond that, copy-on-write
 values would shorten the pause at the cost of a more complex store.
+
+### Durability against throughput
+
+50 clients writing 100-byte values without pipelining, for five seconds per setting, with server and
+clients sharing four virtual CPUs. "At risk" is the most acknowledged writes seen at any moment that
+a power cut would have lost. Reproduce with `DurabilityReport`.
+
+| Setting | Writes per second | Most data at risk, in writes |
+|---|---|---|
+| No persistence | 154,622 | everything |
+| Snapshot every second | 153,008 | 173,392 |
+| Append-only file, `no` | 154,769 | 450,557 and growing |
+| Append-only file, `everysec` | 151,513 | 142,877 |
+| Append-only file, `always` | 123,577 | 0 |
+
+- `everysec` costs next to nothing and bounds the loss to about a second of writes. Snapshots every
+  second look similar here, but each one pauses clients and rewrites the whole dataset.
+- `always` stays within 20% only because all commands of a batch share one fsync. A single client
+  pays for a full fsync per write. The virtual disk used here also syncs far faster than most
+  physical ones, so expect a much larger gap on other hardware.
+- If only the process dies, as with `kill -9`, no policy loses acknowledged writes: every command
+  reaches the operating system before its reply is sent.

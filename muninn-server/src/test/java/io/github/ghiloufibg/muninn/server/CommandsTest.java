@@ -132,4 +132,62 @@ class CommandsTest {
     }
     assertThat(client.call("INFO", "memory")).asString().contains("maxmemory:104857600");
   }
+
+  @Test
+  void transactions_of_different_clients_never_interleave()
+      throws InterruptedException, ExecutionException {
+    final int clients = 20;
+    final int rounds = 200;
+    try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      final List<Future<?>> running = new ArrayList<>();
+      for (int i = 0; i < clients; i++) {
+        final MuninnClient each = fixture.connect();
+        running.add(
+            executor.submit(
+                () -> {
+                  for (int round = 0; round < rounds; round++) {
+                    each.call("MULTI");
+                    each.call("INCR", "a");
+                    each.call("INCR", "b");
+                    final Resp.ArrayReply replies = (Resp.ArrayReply) each.call("EXEC");
+                    assertThat(replies.elements().get(0)).isEqualTo(replies.elements().get(1));
+                  }
+                }));
+      }
+      for (final Future<?> future : running) {
+        future.get();
+      }
+    }
+    assertThat(client.call("GET", "a")).isEqualTo(Resp.bulk(Integer.toString(clients * rounds)));
+  }
+
+  @Test
+  void optimistic_locking_loses_no_update() throws InterruptedException, ExecutionException {
+    final int clients = 10;
+    final int updates = 50;
+    client.call("SET", "balance", "0");
+    try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      final List<Future<?>> running = new ArrayList<>();
+      for (int i = 0; i < clients; i++) {
+        final MuninnClient each = fixture.connect();
+        running.add(
+            executor.submit(
+                () -> {
+                  for (int done = 0; done < updates; ) {
+                    each.call("WATCH", "balance");
+                    final Resp.BulkString read = (Resp.BulkString) each.call("GET", "balance");
+                    final int next = Integer.parseInt(read.value().toString()) + 1;
+                    each.call("MULTI");
+                    each.call("SET", "balance", Integer.toString(next));
+                    done += each.call("EXEC") == Resp.NullReply.ARRAY ? 0 : 1;
+                  }
+                }));
+      }
+      for (final Future<?> future : running) {
+        future.get();
+      }
+    }
+    assertThat(client.call("GET", "balance"))
+        .isEqualTo(Resp.bulk(Integer.toString(clients * updates)));
+  }
 }

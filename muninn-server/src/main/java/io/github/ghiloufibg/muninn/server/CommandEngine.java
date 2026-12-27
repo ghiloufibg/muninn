@@ -3,16 +3,14 @@ package io.github.ghiloufibg.muninn.server;
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
-import io.github.ghiloufibg.muninn.core.exception.MuninnTypeException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
-import io.github.ghiloufibg.muninn.protocol.command.GrowsMemory;
+import io.github.ghiloufibg.muninn.protocol.command.TransactionCommand;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Evictor;
 import io.github.ghiloufibg.muninn.store.ExpiryCycle;
 import io.github.ghiloufibg.muninn.store.Keyspace;
-import io.github.ghiloufibg.muninn.store.RemovalListener;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -29,14 +27,13 @@ final class CommandEngine {
   private static final Logger LOG = LoggerFactory.getLogger(CommandEngine.class);
 
   private static final Duration EXPIRY_BUDGET = Duration.ofMillis(5);
-  private static final Bytes DEL = Bytes.of("DEL");
 
   /** A parsed command along with the arguments it was parsed from. */
   record Request(Command command, List<Bytes> arguments) {}
 
   private final Keyspace keyspace;
-  private final CommandDispatcher dispatcher;
-  private final Propagation propagation = new Propagation();
+  private final CommandExecutor executor;
+  private final Transactions transactions;
   private final MutationLog mutationLog;
   private final ExpiryCycle expiryCycle;
   private final SnapshotManager snapshots;
@@ -44,9 +41,8 @@ final class CommandEngine {
   private final long startedAt;
   private final Set<Session> sessions = new LinkedHashSet<>();
   private final List<Runnable> deliveries = new ArrayList<>();
+  private boolean failed;
   private long processedCommands;
-  private long expiredKeys;
-  private long evictedKeys;
 
   CommandEngine(
       final Keyspace keyspace,
@@ -61,12 +57,18 @@ final class CommandEngine {
     evictor.setMaxBytes(config.maxMemory());
     evictor.setPolicy(config.evictionPolicy());
     this.startedAt = keyspace.clock().millis();
-    this.dispatcher =
-        new CommandDispatcher(
-            new ServerCommands(keyspace, describeServer(), adjustableConfig(config), snapshots),
+    final Propagation propagation = new Propagation();
+    final ServerCommands serverCommands =
+        new ServerCommands(
+            keyspace, describeServer(), adjustableConfig(config), snapshots, mutationLog);
+    this.executor =
+        new CommandExecutor(
             keyspace,
-            propagation);
-    keyspace.onRemoval(this::logRemoval);
+            new CommandDispatcher(serverCommands, keyspace, propagation),
+            propagation,
+            mutationLog,
+            evictor);
+    this.transactions = new Transactions(keyspace, executor);
   }
 
   void connect(final Session session) {
@@ -84,7 +86,7 @@ final class CommandEngine {
       return;
     }
     processedCommands++;
-    reply(session, executeAndLog(session, request));
+    reply(session, execute(session, request));
     if (request.command() instanceof ConnectionCommand.Quit) {
       disconnect(session);
     }
@@ -92,9 +94,13 @@ final class CommandEngine {
 
   /** Answers a request that did not parse, in order with the replies before it. */
   void reject(final Session session, final MuninnCommandException error) {
-    if (!session.isClosing()) {
-      reply(session, toReply(error));
+    if (session.isClosing()) {
+      return;
     }
+    if (session.isInTransaction()) {
+      session.transaction().markBroken();
+    }
+    reply(session, CommandExecutor.toReply(error));
   }
 
   void rejectProtocol(final Session session, final String message) {
@@ -106,60 +112,46 @@ final class CommandEngine {
 
   /** Replies are released only here, so that later durability work can run before them. */
   void endBatch() {
+    try {
+      mutationLog.flush();
+    } catch (final MuninnPersistenceException failure) {
+      LOG.error("Stopping, because acknowledged writes could no longer be made durable", failure);
+      failed = true;
+      deliveries.clear();
+      List.copyOf(sessions).forEach(this::disconnect);
+    }
     deliveries.forEach(Runnable::run);
     deliveries.clear();
+  }
+
+  /** True once the engine cannot keep its promises any more and the server has to stop. */
+  boolean hasFailed() {
+    return failed;
   }
 
   /** Periodic work, run between commands. */
   void tick() {
     expiryCycle.run(EXPIRY_BUDGET);
     snapshots.tick();
+    mutationLog.tick();
     endBatch();
   }
 
   void close() {
     List.copyOf(sessions).forEach(this::disconnect);
     endBatch();
+    mutationLog.close();
     snapshots.saveOnShutdown();
   }
 
-  private Resp executeAndLog(final Session session, final Request request) {
-    final long mutationsBefore = keyspace.mutations();
-    final int database = session.database();
-    final Resp reply = execute(session, request);
-    final List<Bytes> logged = propagation.take(request.arguments());
-    if (keyspace.mutations() != mutationsBefore) {
-      mutationLog.append(database, logged);
-    }
-    return reply;
-  }
-
-  private void logRemoval(
-      final int database, final Bytes key, final RemovalListener.Reason reason) {
-    switch (reason) {
-      case EXPIRED -> expiredKeys++;
-      case EVICTED -> evictedKeys++;
-    }
-    mutationLog.append(database, List.of(DEL, key));
-  }
-
   private Resp execute(final Session session, final Request request) {
-    try {
-      if (!evictor.makeRoom() && request.command() instanceof GrowsMemory) {
-        throw new MuninnCommandException(
-            "OOM", "command not allowed when used memory > 'maxmemory'.");
-      }
-      return dispatcher.dispatch(session, request.command());
-    } catch (final MuninnCommandException error) {
-      return toReply(error);
-    } catch (final MuninnTypeException error) {
-      return Resp.error("WRONGTYPE", error.getMessage());
-    } catch (final MuninnPersistenceException error) {
-      return Resp.error("ERR", error.getMessage());
-    } catch (final RuntimeException failure) {
-      LOG.error("Command failed unexpectedly", failure);
-      return Resp.error("ERR", "internal error");
+    if (request.command() instanceof TransactionCommand command) {
+      return CommandExecutor.orError(() -> transactions.execute(session, command));
     }
+    if (session.isInTransaction() && !(request.command() instanceof ConnectionCommand.Quit)) {
+      return CommandExecutor.orError(() -> transactions.queue(session, request));
+    }
+    return executor.execute(session, request);
   }
 
   private void reply(final Session session, final Resp reply) {
@@ -172,6 +164,9 @@ final class CommandEngine {
         "maxmemory", value -> evictor.setMaxBytes(ServerConfig.parseMemory(value)));
     registry.allowUpdates(
         "maxmemory-policy", value -> evictor.setPolicy(ServerConfig.parsePolicy(value)));
+    if (mutationLog instanceof AofManager aof) {
+      registry.allowUpdates("appendfsync", value -> aof.setPolicy(ServerConfig.parseFsync(value)));
+    }
     return registry;
   }
 
@@ -197,9 +192,15 @@ final class CommandEngine {
         () ->
             fields(
                 "total_commands_processed", processedCommands,
-                "expired_keys", expiredKeys,
-                "evicted_keys", evictedKeys));
-    info.addSection("persistence", snapshots::describe);
+                "expired_keys", executor.expiredKeys(),
+                "evicted_keys", executor.evictedKeys()));
+    info.addSection(
+        "persistence",
+        () -> {
+          final Map<String, Object> fields = snapshots.describe();
+          fields.putAll(mutationLog.describe());
+          return fields;
+        });
     info.addSection("keyspace", this::describeKeyspace);
     return info;
   }
@@ -220,9 +221,5 @@ final class CommandEngine {
       fields.put((String) namesAndValues[i], namesAndValues[i + 1]);
     }
     return fields;
-  }
-
-  private static Resp toReply(final MuninnCommandException error) {
-    return Resp.error(error.code(), error.getMessage());
   }
 }

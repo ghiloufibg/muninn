@@ -15,7 +15,16 @@ final class GeneralSyntax {
   static void define(final CommandTable table) {
     defineConnection(table);
     defineServer(table);
+    defineTransactions(table);
     defineKeys(table);
+  }
+
+  private static void defineTransactions(final CommandTable table) {
+    table.define("MULTI", 0, _ -> new TransactionCommand.Multi());
+    table.define("EXEC", 0, _ -> new TransactionCommand.Exec());
+    table.define("DISCARD", 0, _ -> new TransactionCommand.Discard());
+    table.define("WATCH", 1, UNLIMITED, TransactionCommand.Watch::new);
+    table.define("UNWATCH", 0, _ -> new TransactionCommand.Unwatch());
   }
 
   private static void defineConnection(final CommandTable table) {
@@ -44,6 +53,7 @@ final class GeneralSyntax {
                 args.stream().findFirst().map(name -> name.toString().toLowerCase(Locale.ROOT))));
     table.define("SAVE", 0, _ -> new ServerCommand.Save(false));
     table.define("BGSAVE", 0, _ -> new ServerCommand.Save(true));
+    table.define("BGREWRITEAOF", 0, _ -> new ServerCommand.RewriteLog());
     table.define("LASTSAVE", 0, _ -> new ServerCommand.LastSave());
     table.define("CONFIG", 2, UNLIMITED, GeneralSyntax::config);
     table.define("COMMAND", 0, UNLIMITED, _ -> new ServerCommand.DescribeCommands());

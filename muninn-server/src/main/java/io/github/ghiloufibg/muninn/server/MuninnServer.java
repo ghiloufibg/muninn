@@ -26,8 +26,9 @@ public final class MuninnServer implements AutoCloseable {
   private final CommandParser parser = new CommandParser();
   private final CommandEngine engine;
   private final ExecutionLoop loop = new ExecutionLoop();
-  private final ExecutorService background =
-      Executors.newSingleThreadExecutor(Thread.ofPlatform().name("muninn-background").factory());
+  private final ExecutorService background = daemonExecutor("muninn-background");
+  // Separate, so that a long snapshot write cannot delay the sync that is due every second.
+  private final ExecutorService syncing = daemonExecutor("muninn-sync");
   private final ServerSocket serverSocket;
 
   private MuninnServer(final ServerConfig config, final InstantSource clock) throws IOException {
@@ -40,13 +41,17 @@ public final class MuninnServer implements AutoCloseable {
             clock,
             RandomGenerator.of("Xoroshiro128PlusPlus"));
     final SnapshotFile snapshotFile = new SnapshotFile(config.snapshotPath());
-    if (snapshotFile.exists()) {
-      snapshotFile.load(keyspace);
-      LOG.info("Loaded snapshot {}", config.snapshotPath());
+    final StorageLoader loader = new StorageLoader(keyspace, parser);
+    final MutationLog mutationLog;
+    if (config.appendOnly()) {
+      mutationLog = openLog(keyspace, loader, snapshotFile);
+    } else {
+      loader.loadSnapshot(snapshotFile);
+      mutationLog = new DisabledMutationLog();
     }
     final SnapshotManager snapshots =
         new SnapshotManager(keyspace, snapshotFile, config.savePoints(), background, loop::submit);
-    this.engine = new CommandEngine(keyspace, config, snapshots, (_, _) -> {});
+    this.engine = new CommandEngine(keyspace, config, snapshots, mutationLog);
     this.serverSocket = new ServerSocket();
   }
 
@@ -64,6 +69,16 @@ public final class MuninnServer implements AutoCloseable {
     }
   }
 
+  private MutationLog openLog(
+      final Keyspace keyspace, final StorageLoader loader, final SnapshotFile snapshotFile) {
+    return new AofManager(
+        keyspace,
+        config.appendOnlyPath(),
+        loader.openLog(config.appendOnlyPath(), snapshotFile),
+        config,
+        new AofManager.Executors(background, syncing, loop::submit));
+  }
+
   public int port() {
     return serverSocket.getLocalPort();
   }
@@ -71,19 +86,28 @@ public final class MuninnServer implements AutoCloseable {
   /** Stops accepting clients, finishes queued commands and closes every connection. */
   @Override
   public void close() {
+    stopAccepting();
+    loop.stop();
+    background.close();
+    syncing.close();
+  }
+
+  private void stopAccepting() {
     try {
       serverSocket.close();
     } catch (final IOException failure) {
       LOG.warn("Could not close the server socket", failure);
     }
-    loop.stop();
-    background.close();
+  }
+
+  private static ExecutorService daemonExecutor(final String name) {
+    return Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name(name).factory());
   }
 
   private void open() throws IOException {
     serverSocket.setReuseAddress(true);
     serverSocket.bind(new InetSocketAddress(config.bind(), config.port()), BACKLOG);
-    loop.start(engine);
+    loop.start(engine, this::stopAccepting);
     Thread.ofVirtual().name("muninn-acceptor").start(this::acceptClients);
     LOG.info("Listening on {}:{}", config.bind(), port());
   }

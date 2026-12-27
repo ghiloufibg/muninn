@@ -1,0 +1,14 @@
+package io.github.ghiloufibg.muninn.server;
+
+import io.github.ghiloufibg.muninn.protocol.Resp;
+
+/** Discards replies, for sessions without a client behind them. */
+enum NullReplyChannel implements ReplyChannel {
+  INSTANCE;
+
+  @Override
+  public void reply(final Resp reply) {}
+
+  @Override
+  public void closeAfterReplies() {}
+}

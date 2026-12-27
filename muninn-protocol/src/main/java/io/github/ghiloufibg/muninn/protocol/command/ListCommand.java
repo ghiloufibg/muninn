@@ -14,7 +14,7 @@ public sealed interface ListCommand extends Command {
   record Push(Bytes key, End end, List<Bytes> values, boolean onlyIfPresent)
       implements ListCommand, GrowsMemory {}
 
-  record Pop(Bytes key, End end, OptionalInt count) implements ListCommand {}
+  record Pop(Bytes key, End end, OptionalInt count) implements ListCommand, ChangesData {}
 
   record Length(Bytes key) implements ListCommand {}
 
@@ -24,11 +24,11 @@ public sealed interface ListCommand extends Command {
 
   record Range(Bytes key, long start, long stop) implements ListCommand {}
 
-  record Trim(Bytes key, long start, long stop) implements ListCommand {}
+  record Trim(Bytes key, long start, long stop) implements ListCommand, ChangesData {}
 
   record Insert(Bytes key, boolean before, Bytes pivot, Bytes value)
       implements ListCommand, GrowsMemory {}
 
   /** Negative counts remove from the tail, and zero removes every match. */
-  record Remove(Bytes key, long count, Bytes value) implements ListCommand {}
+  record Remove(Bytes key, long count, Bytes value) implements ListCommand, ChangesData {}
 }

@@ -5,7 +5,7 @@ import java.util.List;
 
 public sealed interface KeyCommand extends Command {
 
-  record Del(List<Bytes> keys) implements KeyCommand {}
+  record Del(List<Bytes> keys) implements KeyCommand, ChangesData {}
 
   record Exists(List<Bytes> keys) implements KeyCommand {}
 
@@ -15,13 +15,13 @@ public sealed interface KeyCommand extends Command {
 
   record RandomKey() implements KeyCommand {}
 
-  record Rename(Bytes key, Bytes newKey, boolean onlyIfAbsent) implements KeyCommand {}
+  record Rename(Bytes key, Bytes newKey, boolean onlyIfAbsent) implements KeyCommand, ChangesData {}
 
-  record Expire(Bytes key, ExpiryTime time) implements KeyCommand {}
+  record Expire(Bytes key, ExpiryTime time) implements KeyCommand, ChangesData {}
 
   record TimeToLive(Bytes key, boolean inMillis) implements KeyCommand {}
 
-  record Persist(Bytes key) implements KeyCommand {}
+  record Persist(Bytes key) implements KeyCommand, ChangesData {}
 
   record ObjectEncoding(Bytes key) implements KeyCommand {}
 }

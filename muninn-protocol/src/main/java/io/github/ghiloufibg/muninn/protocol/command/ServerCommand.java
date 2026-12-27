@@ -8,9 +8,9 @@ public sealed interface ServerCommand extends Command {
 
   record DbSize() implements ServerCommand {}
 
-  record FlushDb() implements ServerCommand {}
+  record FlushDb() implements ServerCommand, ChangesData {}
 
-  record FlushAll() implements ServerCommand {}
+  record FlushAll() implements ServerCommand, ChangesData {}
 
   record Info(Optional<String> section) implements ServerCommand {}
 
@@ -18,7 +18,9 @@ public sealed interface ServerCommand extends Command {
 
   record ConfigSet(String name, String value) implements ServerCommand {}
 
-  record Save(boolean inBackground) implements ServerCommand {}
+  record Save(boolean inBackground) implements ServerCommand, NotInTransactions {}
+
+  record RewriteLog() implements ServerCommand, NotInTransactions {}
 
   record LastSave() implements ServerCommand {}
 

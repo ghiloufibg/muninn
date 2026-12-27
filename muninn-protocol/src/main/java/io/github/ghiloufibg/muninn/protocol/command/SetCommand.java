@@ -14,7 +14,7 @@ public sealed interface SetCommand extends Command {
 
   record Add(Bytes key, List<Bytes> members) implements SetCommand, GrowsMemory {}
 
-  record Remove(Bytes key, List<Bytes> members) implements SetCommand {}
+  record Remove(Bytes key, List<Bytes> members) implements SetCommand, ChangesData {}
 
   record Members(Bytes key) implements SetCommand {}
 
@@ -22,7 +22,7 @@ public sealed interface SetCommand extends Command {
 
   record Cardinality(Bytes key) implements SetCommand {}
 
-  record Pop(Bytes key, OptionalInt count) implements SetCommand {}
+  record Pop(Bytes key, OptionalInt count) implements SetCommand, ChangesData {}
 
   /** A negative count allows the same member to be returned more than once. */
   record RandomMember(Bytes key, OptionalInt count) implements SetCommand {}

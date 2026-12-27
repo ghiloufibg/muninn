@@ -21,7 +21,7 @@ public sealed interface HashCommand extends Command {
 
   record Values(Bytes key) implements HashCommand {}
 
-  record Delete(Bytes key, List<Bytes> fields) implements HashCommand {}
+  record Delete(Bytes key, List<Bytes> fields) implements HashCommand, ChangesData {}
 
   record Exists(Bytes key, Bytes field) implements HashCommand {}
 
