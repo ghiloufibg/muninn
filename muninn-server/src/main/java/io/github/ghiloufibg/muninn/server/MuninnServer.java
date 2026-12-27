@@ -30,7 +30,11 @@ public final class MuninnServer implements AutoCloseable {
     this.limits = RespLimits.withMaxBulk(config.maxBulkBytes());
     this.engine =
         new CommandEngine(
-            new Keyspace(config.databases(), clock, RandomGenerator.of("Xoroshiro128PlusPlus")));
+            new Keyspace(
+                config.databases(),
+                config.encodingLimits(),
+                clock,
+                RandomGenerator.of("Xoroshiro128PlusPlus")));
     this.loop = new ExecutionLoop(engine);
     this.serverSocket = new ServerSocket();
   }

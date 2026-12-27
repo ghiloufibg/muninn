@@ -1,0 +1,31 @@
+package io.github.ghiloufibg.muninn.protocol.command;
+
+import io.github.ghiloufibg.muninn.core.Bytes;
+import java.util.List;
+
+public sealed interface HashCommand extends Command {
+
+  record FieldValue(Bytes field, Bytes value) {}
+
+  record Set(Bytes key, List<FieldValue> entries) implements HashCommand {}
+
+  record SetIfAbsent(Bytes key, Bytes field, Bytes value) implements HashCommand {}
+
+  record Get(Bytes key, Bytes field) implements HashCommand {}
+
+  record MultiGet(Bytes key, List<Bytes> fields) implements HashCommand {}
+
+  record GetAll(Bytes key) implements HashCommand {}
+
+  record Keys(Bytes key) implements HashCommand {}
+
+  record Values(Bytes key) implements HashCommand {}
+
+  record Delete(Bytes key, List<Bytes> fields) implements HashCommand {}
+
+  record Exists(Bytes key, Bytes field) implements HashCommand {}
+
+  record Length(Bytes key) implements HashCommand {}
+
+  record IncrBy(Bytes key, Bytes field, long delta) implements HashCommand {}
+}

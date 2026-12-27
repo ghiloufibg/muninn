@@ -1,20 +1,151 @@
 package io.github.ghiloufibg.muninn.server;
 
+import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
+import io.github.ghiloufibg.muninn.core.exception.MuninnTypeException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
+import io.github.ghiloufibg.muninn.protocol.command.Arguments;
 import io.github.ghiloufibg.muninn.protocol.command.StringCommand;
+import io.github.ghiloufibg.muninn.protocol.command.StringCommand.Condition;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.RString;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.Arrays;
+import java.util.Optional;
 
 final class StringCommands {
 
+  private static final int MAX_STRING_BYTES = 512 * 1024 * 1024;
+  private static final int FLOAT_DECIMALS = 17;
+
   Resp execute(final Db db, final StringCommand command) {
     return switch (command) {
-      case StringCommand.Get get ->
-          Resp.bulk(db.find(get.key(), RString.class).map(RString::bytes).orElse(null));
-      case StringCommand.Set set -> {
-        db.put(set.key(), RString.of(set.value()));
+      case StringCommand.Get get -> Resp.bulk(read(db, get.key()).orElse(null));
+      case StringCommand.GetDel getDel -> {
+        final Optional<Bytes> value = read(db, getDel.key());
+        db.remove(getDel.key());
+        yield Resp.bulk(value.orElse(null));
+      }
+      case StringCommand.Set set -> set(db, set);
+      case StringCommand.SetIfAbsent set -> {
+        final boolean absent = !db.contains(set.key());
+        if (absent) {
+          db.put(set.key(), RString.of(set.value()));
+        }
+        yield Resp.integer(absent);
+      }
+      case StringCommand.MultiGet get ->
+          new Resp.ArrayReply(get.keys().stream().map(key -> readIfString(db, key)).toList());
+      case StringCommand.MultiSet set -> {
+        set.entries().forEach(entry -> db.put(entry.key(), RString.of(entry.value())));
         yield Resp.OK;
       }
+      case StringCommand.Append append -> append(db, append);
+      case StringCommand.StrLen strLen ->
+          Resp.integer(read(db, strLen.key()).map(Bytes::length).orElse(0));
+      case StringCommand.GetRange range -> range(db, range);
+      case StringCommand.SetRange range -> setRange(db, range);
+      case StringCommand.IncrBy incr -> incrementBy(db, incr);
+      case StringCommand.IncrByFloat incr -> incrementByFloat(db, incr);
     };
+  }
+
+  private static Resp set(final Db db, final StringCommand.Set command) {
+    final Bytes previous = command.returnPrevious() ? read(db, command.key()).orElse(null) : null;
+    final boolean allowed =
+        command.condition() == Condition.ALWAYS
+            || db.contains(command.key()) == (command.condition() == Condition.IF_PRESENT);
+    if (allowed) {
+      db.put(command.key(), RString.of(command.value()));
+    }
+    if (command.returnPrevious()) {
+      return Resp.bulk(previous);
+    }
+    return allowed ? Resp.OK : Resp.NullReply.BULK;
+  }
+
+  private static Resp append(final Db db, final StringCommand.Append command) {
+    final Bytes current = read(db, command.key()).orElse(Bytes.EMPTY);
+    checkLength((long) current.length() + command.value().length());
+    final Bytes joined = current.concat(command.value());
+    db.put(command.key(), RString.of(joined));
+    return Resp.integer(joined.length());
+  }
+
+  private static Resp range(final Db db, final StringCommand.GetRange command) {
+    final Bytes value = read(db, command.key()).orElse(Bytes.EMPTY);
+    if (command.start() < 0 && command.stop() < 0 && command.start() > command.stop()) {
+      return Resp.bulk(Bytes.EMPTY);
+    }
+    // Unlike in list ranges, a stop before the string is clamped to its first byte.
+    final long stop = Math.max(command.stop(), -(long) value.length());
+    final IndexRange range = IndexRange.resolve(command.start(), stop, value.length());
+    return Resp.bulk(value.slice(range.from(), range.to()));
+  }
+
+  private static Resp setRange(final Db db, final StringCommand.SetRange command) {
+    final Bytes current = read(db, command.key()).orElse(Bytes.EMPTY);
+    if (command.value().length() == 0) {
+      return Resp.integer(current.length());
+    }
+    final long end = (long) command.offset() + command.value().length();
+    checkLength(end);
+    final byte[] result = Arrays.copyOf(current.array(), (int) Math.max(end, current.length()));
+    System.arraycopy(
+        command.value().array(), 0, result, command.offset(), command.value().length());
+    db.put(command.key(), RString.of(Bytes.wrap(result)));
+    return Resp.integer(result.length);
+  }
+
+  private static Resp incrementBy(final Db db, final StringCommand.IncrBy command) {
+    final long current =
+        db.find(command.key(), RString.class)
+            .map(
+                value ->
+                    value
+                        .asLong()
+                        .orElseThrow(() -> new MuninnCommandException(Arguments.NOT_AN_INTEGER)))
+            .orElse(0L);
+    final long result = addExactly(current, command.delta());
+    db.put(command.key(), RString.of(result));
+    return Resp.integer(result);
+  }
+
+  static long addExactly(final long current, final long delta) {
+    try {
+      return Math.addExact(current, delta);
+    } catch (final ArithmeticException _) {
+      throw new MuninnCommandException("increment or decrement would overflow");
+    }
+  }
+
+  private static Resp incrementByFloat(final Db db, final StringCommand.IncrByFloat command) {
+    final BigDecimal current =
+        read(db, command.key()).map(Arguments::decimal).orElse(BigDecimal.ZERO);
+    final BigDecimal sum =
+        current.add(command.delta()).setScale(FLOAT_DECIMALS, RoundingMode.HALF_EVEN);
+    // Stripping zeros from a zero with a scale is exact, so "0" never prints as "0.000".
+    final Bytes result = Bytes.of(sum.stripTrailingZeros().toPlainString());
+    db.put(command.key(), RString.of(result));
+    return Resp.bulk(result);
+  }
+
+  private static Optional<Bytes> read(final Db db, final Bytes key) {
+    return db.find(key, RString.class).map(RString::bytes);
+  }
+
+  private static Resp readIfString(final Db db, final Bytes key) {
+    try {
+      return Resp.bulk(read(db, key).orElse(null));
+    } catch (final MuninnTypeException _) {
+      return Resp.NullReply.BULK;
+    }
+  }
+
+  private static void checkLength(final long length) {
+    if (length > MAX_STRING_BYTES) {
+      throw new MuninnCommandException("string exceeds maximum allowed size (512MB)");
+    }
   }
 }

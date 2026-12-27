@@ -3,6 +3,7 @@ package io.github.ghiloufibg.muninn.store;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.core.ScoreRange;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;

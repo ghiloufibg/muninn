@@ -1,0 +1,17 @@
+package io.github.ghiloufibg.muninn.protocol.command;
+
+import java.util.Optional;
+
+public sealed interface ServerCommand extends Command {
+
+  record DbSize() implements ServerCommand {}
+
+  record FlushDb() implements ServerCommand {}
+
+  record FlushAll() implements ServerCommand {}
+
+  record Info(Optional<String> section) implements ServerCommand {}
+
+  /** Clients such as redis-cli probe this on connect; Muninn publishes no command table. */
+  record DescribeCommands() implements ServerCommand {}
+}

@@ -1,0 +1,31 @@
+package io.github.ghiloufibg.muninn.protocol.command;
+
+import io.github.ghiloufibg.muninn.core.Bytes;
+import java.util.List;
+import java.util.OptionalInt;
+
+public sealed interface SetCommand extends Command {
+
+  enum Operation {
+    INTERSECTION,
+    UNION,
+    DIFFERENCE
+  }
+
+  record Add(Bytes key, List<Bytes> members) implements SetCommand {}
+
+  record Remove(Bytes key, List<Bytes> members) implements SetCommand {}
+
+  record Members(Bytes key) implements SetCommand {}
+
+  record IsMember(Bytes key, Bytes member) implements SetCommand {}
+
+  record Cardinality(Bytes key) implements SetCommand {}
+
+  record Pop(Bytes key, OptionalInt count) implements SetCommand {}
+
+  /** A negative count allows the same member to be returned more than once. */
+  record RandomMember(Bytes key, OptionalInt count) implements SetCommand {}
+
+  record Combine(Operation operation, List<Bytes> keys) implements SetCommand {}
+}

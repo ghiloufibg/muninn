@@ -1,9 +1,15 @@
 package io.github.ghiloufibg.muninn.server;
 
+import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
+import io.github.ghiloufibg.muninn.protocol.command.HashCommand;
 import io.github.ghiloufibg.muninn.protocol.command.KeyCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ListCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
+import io.github.ghiloufibg.muninn.protocol.command.SetCommand;
+import io.github.ghiloufibg.muninn.protocol.command.SortedSetCommand;
 import io.github.ghiloufibg.muninn.protocol.command.StringCommand;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Keyspace;
@@ -12,27 +18,49 @@ import io.github.ghiloufibg.muninn.store.Keyspace;
 final class CommandDispatcher {
 
   private final Keyspace keyspace;
+  private final ServerCommands server;
   private final KeyCommands keys = new KeyCommands();
   private final StringCommands strings = new StringCommands();
+  private final ListCommands lists;
+  private final HashCommands hashes;
+  private final SetCommands sets;
+  private final SortedSetCommands sortedSets;
 
-  CommandDispatcher(final Keyspace keyspace) {
+  CommandDispatcher(final Keyspace keyspace, final ServerInfo info) {
     this.keyspace = keyspace;
+    this.server = new ServerCommands(keyspace, info);
+    this.lists = new ListCommands(keyspace.encodingLimits());
+    this.hashes = new HashCommands(keyspace.encodingLimits());
+    this.sets = new SetCommands(keyspace);
+    this.sortedSets = new SortedSetCommands(keyspace);
   }
 
   Resp dispatch(final Session session, final Command command) {
-    final Db db = keyspace.db(0);
+    final Db db = keyspace.db(session.database());
     return switch (command) {
-      case ConnectionCommand connection -> dispatchConnection(connection);
+      case ConnectionCommand connection -> dispatchConnection(session, connection);
+      case ServerCommand serverCommand -> server.execute(db, serverCommand);
       case KeyCommand key -> keys.execute(db, key);
       case StringCommand string -> strings.execute(db, string);
+      case ListCommand list -> lists.execute(db, list);
+      case HashCommand hash -> hashes.execute(db, hash);
+      case SetCommand set -> sets.execute(db, set);
+      case SortedSetCommand sortedSet -> sortedSets.execute(db, sortedSet);
     };
   }
 
-  private static Resp dispatchConnection(final ConnectionCommand command) {
+  private Resp dispatchConnection(final Session session, final ConnectionCommand command) {
     return switch (command) {
       case ConnectionCommand.Ping ping ->
           ping.message().map(Resp::bulk).orElseGet(() -> new Resp.SimpleString("PONG"));
       case ConnectionCommand.Echo echo -> Resp.bulk(echo.message());
+      case ConnectionCommand.Select select -> {
+        if (select.database() >= keyspace.databases().size()) {
+          throw new MuninnCommandException("DB index is out of range");
+        }
+        session.selectDatabase(select.database());
+        yield Resp.OK;
+      }
       case ConnectionCommand.Quit _ -> Resp.OK;
     };
   }

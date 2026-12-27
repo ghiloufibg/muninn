@@ -6,10 +6,13 @@ import io.github.ghiloufibg.muninn.core.exception.MuninnTypeException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
+import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,12 +25,17 @@ final class CommandEngine {
   /** A parsed command along with the arguments it was parsed from. */
   record Request(Command command, List<Bytes> arguments) {}
 
+  private final Keyspace keyspace;
   private final CommandDispatcher dispatcher;
+  private final long startedAt;
   private final Set<Session> sessions = new LinkedHashSet<>();
   private final List<Runnable> deliveries = new ArrayList<>();
+  private long processedCommands;
 
   CommandEngine(final Keyspace keyspace) {
-    this.dispatcher = new CommandDispatcher(keyspace);
+    this.keyspace = keyspace;
+    this.startedAt = keyspace.clock().millis();
+    this.dispatcher = new CommandDispatcher(keyspace, describeServer());
   }
 
   void connect(final Session session) {
@@ -44,6 +52,7 @@ final class CommandEngine {
     if (session.isClosing()) {
       return;
     }
+    processedCommands++;
     reply(session, execute(session, request));
     if (request.command() instanceof ConnectionCommand.Quit) {
       disconnect(session);
@@ -90,6 +99,40 @@ final class CommandEngine {
 
   private void reply(final Session session, final Resp reply) {
     deliveries.add(() -> session.replies().reply(reply));
+  }
+
+  private ServerInfo describeServer() {
+    final ServerInfo info = new ServerInfo();
+    info.addSection(
+        "server",
+        () ->
+            fields(
+                "java_version", Runtime.version(),
+                "process_id", ProcessHandle.current().pid(),
+                "uptime_in_seconds", (keyspace.clock().millis() - startedAt) / 1000));
+    info.addSection("clients", () -> fields("connected_clients", sessions.size()));
+    info.addSection("memory", () -> fields("used_memory", keyspace.usedBytes()));
+    info.addSection("stats", () -> fields("total_commands_processed", processedCommands));
+    info.addSection("keyspace", this::describeKeyspace);
+    return info;
+  }
+
+  private Map<String, Object> describeKeyspace() {
+    final Map<String, Object> fields = new LinkedHashMap<>();
+    for (final Db db : keyspace.databases()) {
+      if (db.size() > 0) {
+        fields.put("db" + db.index(), "keys=" + db.size());
+      }
+    }
+    return fields;
+  }
+
+  private static Map<String, Object> fields(final Object... namesAndValues) {
+    final Map<String, Object> fields = new LinkedHashMap<>();
+    for (int i = 0; i < namesAndValues.length; i += 2) {
+      fields.put((String) namesAndValues[i], namesAndValues[i + 1]);
+    }
+    return fields;
   }
 
   private static Resp toReply(final MuninnCommandException error) {

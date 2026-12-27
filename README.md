@@ -43,7 +43,7 @@ commands never interleave and the keyspace needs no locks.
 | **M1** (done) | Keyspace and strings |
 | **M2** (done) | Collections and encodings |
 | **M3** (done) | RESP2 codec and server |
-| M4 | Full data-type commands |
+| **M4** (done) | Full data-type commands |
 | M5 | Expiration |
 | M6 | Eviction |
 | M7 | Snapshots |

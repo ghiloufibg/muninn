@@ -1,0 +1,66 @@
+package io.github.ghiloufibg.muninn.protocol.command;
+
+import static io.github.ghiloufibg.muninn.protocol.command.CommandTable.UNLIMITED;
+
+import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
+import java.util.List;
+import java.util.Locale;
+
+/** Syntax of the connection, server and generic key commands. */
+final class GeneralSyntax {
+
+  private GeneralSyntax() {}
+
+  static void define(final CommandTable table) {
+    defineConnection(table);
+    defineServer(table);
+    defineKeys(table);
+  }
+
+  private static void defineConnection(final CommandTable table) {
+    table.define("PING", 0, 1, args -> new ConnectionCommand.Ping(args.stream().findFirst()));
+    table.define("ECHO", 1, args -> new ConnectionCommand.Echo(args.get(0)));
+    table.define("QUIT", 0, UNLIMITED, _ -> new ConnectionCommand.Quit());
+    table.define(
+        "SELECT",
+        1,
+        args ->
+            new ConnectionCommand.Select(
+                Arguments.integerBetween(
+                    args.get(0), 0, Integer.MAX_VALUE, "DB index is out of range")));
+  }
+
+  private static void defineServer(final CommandTable table) {
+    table.define("DBSIZE", 0, _ -> new ServerCommand.DbSize());
+    table.define("FLUSHDB", 0, _ -> new ServerCommand.FlushDb());
+    table.define("FLUSHALL", 0, _ -> new ServerCommand.FlushAll());
+    table.define(
+        "INFO",
+        0,
+        1,
+        args ->
+            new ServerCommand.Info(
+                args.stream().findFirst().map(name -> name.toString().toLowerCase(Locale.ROOT))));
+    table.define("COMMAND", 0, UNLIMITED, _ -> new ServerCommand.DescribeCommands());
+  }
+
+  private static void defineKeys(final CommandTable table) {
+    table.define("DEL", 1, UNLIMITED, KeyCommand.Del::new);
+    table.define("UNLINK", 1, UNLIMITED, KeyCommand.Del::new);
+    table.define("EXISTS", 1, UNLIMITED, KeyCommand.Exists::new);
+    table.define("TYPE", 1, args -> new KeyCommand.Type(args.get(0)));
+    table.define("KEYS", 1, args -> new KeyCommand.Keys(args.get(0)));
+    table.define("RANDOMKEY", 0, _ -> new KeyCommand.RandomKey());
+    table.define("RENAME", 2, args -> new KeyCommand.Rename(args.get(0), args.get(1), false));
+    table.define("RENAMENX", 2, args -> new KeyCommand.Rename(args.get(0), args.get(1), true));
+    table.define("OBJECT", 1, 2, GeneralSyntax::object);
+  }
+
+  private static Command object(final List<Bytes> args) {
+    if (args.size() == 2 && Arguments.keyword(args.get(0)).equals("ENCODING")) {
+      return new KeyCommand.ObjectEncoding(args.get(1));
+    }
+    throw new MuninnCommandException("only OBJECT ENCODING is supported");
+  }
+}

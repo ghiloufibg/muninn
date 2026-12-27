@@ -89,6 +89,17 @@ public final class Db {
     return true;
   }
 
+  /** Moves a value to another key, replacing what is there. The source key must exist. */
+  public void rename(final Bytes from, final Bytes to) {
+    final RedisValue value = find(from).orElseThrow();
+    if (from.equals(to)) {
+      return;
+    }
+    remove(to);
+    remove(from);
+    put(to, value);
+  }
+
   /** Changes on every write, and is {@link #ABSENT_VERSION} while the key does not exist. */
   public long versionOf(final Bytes key) {
     final Slot slot = liveSlot(key);

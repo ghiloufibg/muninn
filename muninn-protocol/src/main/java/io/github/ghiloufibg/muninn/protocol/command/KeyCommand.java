@@ -12,4 +12,10 @@ public sealed interface KeyCommand extends Command {
   record Type(Bytes key) implements KeyCommand {}
 
   record Keys(Bytes pattern) implements KeyCommand {}
+
+  record RandomKey() implements KeyCommand {}
+
+  record Rename(Bytes key, Bytes newKey, boolean onlyIfAbsent) implements KeyCommand {}
+
+  record ObjectEncoding(Bytes key) implements KeyCommand {}
 }

@@ -1,10 +1,41 @@
 package io.github.ghiloufibg.muninn.protocol.command;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import java.math.BigDecimal;
+import java.util.List;
 
 public sealed interface StringCommand extends Command {
 
+  enum Condition {
+    ALWAYS,
+    IF_ABSENT,
+    IF_PRESENT
+  }
+
+  record KeyValue(Bytes key, Bytes value) {}
+
   record Get(Bytes key) implements StringCommand {}
 
-  record Set(Bytes key, Bytes value) implements StringCommand {}
+  record GetDel(Bytes key) implements StringCommand {}
+
+  record Set(Bytes key, Bytes value, Condition condition, boolean returnPrevious)
+      implements StringCommand {}
+
+  record SetIfAbsent(Bytes key, Bytes value) implements StringCommand {}
+
+  record MultiGet(List<Bytes> keys) implements StringCommand {}
+
+  record MultiSet(List<KeyValue> entries) implements StringCommand {}
+
+  record Append(Bytes key, Bytes value) implements StringCommand {}
+
+  record StrLen(Bytes key) implements StringCommand {}
+
+  record GetRange(Bytes key, long start, long stop) implements StringCommand {}
+
+  record SetRange(Bytes key, int offset, Bytes value) implements StringCommand {}
+
+  record IncrBy(Bytes key, long delta) implements StringCommand {}
+
+  record IncrByFloat(Bytes key, BigDecimal delta) implements StringCommand {}
 }

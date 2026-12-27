@@ -8,6 +8,7 @@ import java.util.stream.IntStream;
 /** All databases plus the counters they share. Confined to the execution thread. */
 public final class Keyspace {
 
+  private final EncodingLimits encodingLimits;
   private final InstantSource clock;
   private final RandomGenerator random;
   private final List<Db> databases;
@@ -17,7 +18,11 @@ public final class Keyspace {
   private long mutations;
 
   public Keyspace(
-      final int databaseCount, final InstantSource clock, final RandomGenerator random) {
+      final int databaseCount,
+      final EncodingLimits encodingLimits,
+      final InstantSource clock,
+      final RandomGenerator random) {
+    this.encodingLimits = encodingLimits;
     this.clock = clock;
     this.random = random;
     this.databases =
@@ -30,6 +35,10 @@ public final class Keyspace {
 
   public List<Db> databases() {
     return databases;
+  }
+
+  public EncodingLimits encodingLimits() {
+    return encodingLimits;
   }
 
   public InstantSource clock() {

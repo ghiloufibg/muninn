@@ -1,6 +1,7 @@
 package io.github.ghiloufibg.muninn.store;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.core.ScoreRange;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -92,12 +93,12 @@ public final class RSortedSet implements RedisValue {
 
   /** First rank whose score is within the range. */
   public int rangeStart(final ScoreRange range) {
-    return storage.countLeading(entry -> !range.startsAtOrBefore(entry.score()));
+    return storage.countLeading(entry -> range.isBefore(entry.score()));
   }
 
   /** Rank just past the last score within the range. */
   public int rangeEnd(final ScoreRange range) {
-    return storage.countLeading(entry -> range.endsAtOrAfter(entry.score()));
+    return storage.countLeading(entry -> !range.isAfter(entry.score()));
   }
 
   @Override

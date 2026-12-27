@@ -1,0 +1,252 @@
+# Left out because Muninn differs on purpose from Redis 7.0: it prints 0.1 rather than
+# 0.10000000000000001, adds decimals exactly, and keeps small lists in a listpack as Redis 7.2 does.
+# One command per line, split on spaces. "" is an empty argument. A leading ~ ignores reply order.
+PING
+ECHO hello
+SET k v
+GET k
+SET k v2 NX
+SET k v2 XX GET
+SET missing v XX
+SET fresh v NX GET
+SET k ""
+GET k
+STRLEN k
+STRLEN nokey
+APPEND app abc
+APPEND app def
+GETRANGE app 0 -1
+GETRANGE app -3 -2
+GETRANGE app 2 100
+GETRANGE app 5 1
+GETRANGE app 0 -100
+GETRANGE app -100 -100
+GETRANGE app -5 -100
+GETRANGE nokey 0 1
+SETRANGE app 2 ZZ
+SETRANGE app 8 end
+GET app
+SETRANGE nokey 5 ""
+EXISTS nokey
+SETRANGE app -1 x
+INCR n
+INCRBY n 41
+DECR n
+DECRBY n 50
+INCR app
+SET big 9223372036854775807
+INCR big
+INCRBY n abc
+INCRBYFLOAT f 10.5
+INCRBYFLOAT f 0.25
+INCRBYFLOAT f -5
+INCRBYFLOAT f 5.0e3
+INCRBYFLOAT f abc
+SET lead 007
+INCR lead
+SETNX k v
+SETNX k3 v
+MSET a 1 b 2 c 3
+MSET a 1 b
+MGET a b nokey c
+GETDEL a
+GETDEL a
+TYPE b
+TYPE nokey
+OBJECT ENCODING b
+RENAME b bb
+GET bb
+RENAME nokey x
+RENAMENX bb c
+RENAMENX bb d
+RENAME d d
+GET d
+DBSIZE
+RPUSH l a b c
+LPUSH l z y
+LRANGE l 0 -1
+LRANGE l 1 2
+LRANGE l -2 -1
+LRANGE l 5 10
+LRANGE l -100 100
+LRANGE nokey 0 -1
+LLEN l
+LLEN nokey
+LINDEX l 0
+LINDEX l -1
+LINDEX l 99
+LINDEX nokey 0
+LSET l 0 first
+LSET l -1 last
+LSET l 99 x
+LSET nokey 0 x
+LINSERT l BEFORE a before-a
+LINSERT l AFTER a after-a
+LINSERT l BEFORE nopivot x
+LINSERT nokey BEFORE a x
+LRANGE l 0 -1
+LPUSHX nokey a
+RPUSHX l tail
+LPOP l
+RPOP l
+LPOP l 2
+LPOP l 0
+LPOP nokey
+LPOP nokey 2
+LPOP nokey 0
+RPOP l 100
+EXISTS l
+RPUSH r a b a c a d a
+LREM r 2 a
+LRANGE r 0 -1
+LREM r -1 a
+LREM r 0 a
+LREM r 0 nothere
+LRANGE r 0 -1
+RPUSH t 1 2 3 4 5 6
+LTRIM t 1 -2
+LRANGE t 0 -1
+LTRIM t 5 10
+EXISTS t
+LTRIM nokey 0 1
+LPUSH k x
+GET r
+HSET h f1 v1 f2 v2
+HSET h f1 new f3 v3
+HSET h f1
+HGET h f1
+HGET h nofield
+HGET nokey f
+HMGET h f1 nofield f3
+HMGET nokey a b
+HGETALL h
+HGETALL nokey
+HKEYS h
+HVALS h
+HLEN h
+HEXISTS h f1
+HEXISTS h nofield
+HSETNX h f1 x
+HSETNX h f9 x
+HDEL h f1 f9 nofield
+HDEL nokey f
+HINCRBY h n 5
+HINCRBY h n -7
+HINCRBY h f2 1
+HSET h max 9223372036854775807
+HINCRBY h max 1
+OBJECT ENCODING h
+HDEL h n f2 f3 max
+EXISTS h
+SADD s a b c a
+SADD s a
+SCARD s
+SISMEMBER s a
+SISMEMBER s z
+SISMEMBER nokey z
+~SMEMBERS s
+SMEMBERS nokey
+SREM s a z
+SREM nokey a
+SADD i 3 1 2
+SMEMBERS i
+OBJECT ENCODING i
+SADD s2 b c d
+~SINTER s s2
+~SUNION s s2 nokey
+~SDIFF s2 s
+SINTER s nokey
+SDIFF nokey s
+SINTER s k
+SPOP nokey
+SPOP nokey 2
+~SPOP s 10
+EXISTS s
+SADD one x
+SRANDMEMBER one
+SRANDMEMBER one -3
+SRANDMEMBER one 5
+SRANDMEMBER one 0
+SRANDMEMBER nokey
+SRANDMEMBER nokey 2
+SPOP one
+ZADD z 1 a 2 b 3 c
+ZADD z 5 a 4 d
+ZADD z CH 6 a 7 e
+ZADD z NX 100 a 8 f
+ZADD z XX 9 f 1 new
+ZADD z GT 1 f 10 g
+ZADD z LT CH 1 f
+ZADD z NX GT 1 a
+ZADD z NX XX 1 a
+ZADD z abc a
+ZADD z 1
+ZADD nokey XX 1 a
+EXISTS nokey
+ZRANGE z 0 -1
+ZRANGE z 0 -1 WITHSCORES
+ZRANGE z 1 2 REV WITHSCORES
+ZREVRANGE z 0 1 WITHSCORES
+ZRANGE z 5 100
+ZRANGE nokey 0 -1
+ZRANGE z 2 6 BYSCORE
+ZRANGE z (2 6 BYSCORE LIMIT 0 2
+ZRANGE z 6 2 BYSCORE REV WITHSCORES
+ZRANGE z 0 1 LIMIT 0 1
+ZRANGEBYSCORE z -inf +inf WITHSCORES LIMIT 1 2
+ZRANGEBYSCORE z (1 (7
+ZRANGEBYSCORE z 5 1
+ZRANGEBYSCORE z a b
+ZRANGEBYSCORE z -inf +inf LIMIT 100 2
+ZRANGEBYSCORE z -inf +inf LIMIT 1 -1
+ZREVRANGEBYSCORE z +inf (2 LIMIT 1 3
+ZREVRANGEBYSCORE z 7 7
+ZSCORE z a
+ZSCORE z nomember
+ZSCORE nokey a
+ZRANK z a
+ZREVRANK z a
+ZRANK z nomember
+ZCARD z
+ZCOUNT z 2 6
+ZCOUNT z (2 (6
+ZCOUNT z 6 2
+ZCOUNT nokey 0 1
+ZINCRBY z 1.5 a
+ZINCRBY z -0.25 brandnew
+ZADD z inf top
+ZINCRBY z -inf top
+ZSCORE z top
+ZADD z 0.5 p 1e20 q 3.0 r
+ZRANGE z 0 -1 WITHSCORES
+ZPOPMIN z
+ZPOPMAX z 2
+ZPOPMIN z 0
+ZPOPMIN nokey
+ZREM z a nomember
+ZREM nokey a
+OBJECT ENCODING z
+ZADD ties 0 b 0 a 0 c -0 d
+ZRANGE ties 0 -1 WITHSCORES
+GET s2
+ZADD s2 1 a
+HGET z a
+~KEYS *
+KEYS nomatch*
+SELECT 1
+DBSIZE
+SET k other
+SELECT 0
+GET k
+SELECT 99
+SELECT abc
+SELECT -1
+RANDOMKEY extra
+FLUSHDB
+DBSIZE
+RANDOMKEY
+SELECT 1
+DBSIZE
+FLUSHALL
+DBSIZE
+GET

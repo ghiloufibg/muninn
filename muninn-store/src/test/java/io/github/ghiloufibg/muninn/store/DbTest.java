@@ -11,7 +11,8 @@ class DbTest {
 
   private static final Bytes KEY = Bytes.of("key");
 
-  private final Keyspace keyspace = new Keyspace(2, InstantSource.system(), new Random(1));
+  private final Keyspace keyspace =
+      new Keyspace(2, EncodingLimits.DEFAULT, InstantSource.system(), new Random(1));
   private final Db db = keyspace.db(0);
 
   @Test
@@ -80,6 +81,19 @@ class DbTest {
     db.put(KEY, RString.of(1));
     db.remove(KEY);
     assertThat(keyspace.mutations()).isEqualTo(2);
+  }
+
+  @Test
+  void rename_moves_the_value_over_the_target() {
+    db.put(KEY, RString.of(1));
+    db.put(Bytes.of("target"), RString.of(2));
+    db.rename(KEY, Bytes.of("target"));
+
+    assertThat(db.contains(KEY)).isFalse();
+    assertThat(db.find(Bytes.of("target"), RString.class).orElseThrow().asLong()).hasValue(1);
+
+    db.rename(Bytes.of("target"), Bytes.of("target"));
+    assertThat(db.contains(Bytes.of("target"))).isTrue();
   }
 
   @Test

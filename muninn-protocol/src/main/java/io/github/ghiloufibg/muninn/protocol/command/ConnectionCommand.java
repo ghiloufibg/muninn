@@ -9,5 +9,7 @@ public sealed interface ConnectionCommand extends Command {
 
   record Echo(Bytes message) implements ConnectionCommand {}
 
+  record Select(int database) implements ConnectionCommand {}
+
   record Quit() implements ConnectionCommand {}
 }
