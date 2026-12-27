@@ -105,12 +105,12 @@ class ExpiryTest {
 
   @Test
   void suspended_expiry_keeps_overdue_keys_visible() {
-    keyspace.suspendExpiry(true);
+    keyspace.setExpiryMode(ExpiryMode.IGNORE);
     db.put(KEY, RString.of(1));
     assertThat(db.expireAt(KEY, clock.millis() - 1)).isTrue();
     assertThat(db.contains(KEY)).isTrue();
 
-    keyspace.suspendExpiry(false);
+    keyspace.setExpiryMode(ExpiryMode.REMOVE);
     assertThat(db.contains(KEY)).isFalse();
   }
 

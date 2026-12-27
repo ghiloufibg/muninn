@@ -1,6 +1,7 @@
 package io.github.ghiloufibg.muninn.client;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.core.TlsClient;
 import io.github.ghiloufibg.muninn.core.exception.MuninnProtocolException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.RespDecoder;
@@ -15,8 +16,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLParameters;
-import javax.net.ssl.SSLSocket;
 
 /** Minimal blocking client. Not thread-safe. */
 public final class MuninnClient implements AutoCloseable {
@@ -50,13 +49,7 @@ public final class MuninnClient implements AutoCloseable {
       final String host, final int port, final Duration timeout, final SSLContext context) {
     final MuninnClient plain = connect(host, port, timeout);
     try {
-      final SSLSocket encrypted =
-          (SSLSocket) context.getSocketFactory().createSocket(plain.socket, host, port, true);
-      final SSLParameters parameters = encrypted.getSSLParameters();
-      parameters.setEndpointIdentificationAlgorithm("HTTPS");
-      encrypted.setSSLParameters(parameters);
-      encrypted.startHandshake();
-      return new MuninnClient(encrypted);
+      return new MuninnClient(TlsClient.encrypt(plain.socket, host, port, context));
     } catch (final IOException failure) {
       plain.close();
       throw new UncheckedIOException(failure);

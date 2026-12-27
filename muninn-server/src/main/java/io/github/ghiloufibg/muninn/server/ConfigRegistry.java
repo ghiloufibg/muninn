@@ -31,6 +31,11 @@ final class ConfigRegistry {
     return matches;
   }
 
+  /** Records a value that something other than a client changed. */
+  void record(final String name, final String value) {
+    values.put(name, value);
+  }
+
   void update(final String name, final String value) {
     final Consumer<String> updater = updaters.get(name);
     if (updater == null) {

@@ -1,6 +1,7 @@
 package io.github.ghiloufibg.muninn.persistence;
 
 import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
+import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
@@ -9,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -43,21 +45,53 @@ public final class SnapshotFile {
               StandardOpenOption.CREATE,
               StandardOpenOption.TRUNCATE_EXISTING,
               StandardOpenOption.WRITE)) {
-        final CRC32C checksum = new CRC32C();
-        for (final ByteBuffer chunk : content.contents()) {
-          checksum.update(chunk.duplicate());
-          AtomicFile.writeFully(channel, chunk);
-        }
-        AtomicFile.writeFully(
-            channel,
-            ByteBuffer.allocate(SnapshotFormat.CHECKSUM_BYTES)
-                .putInt((int) checksum.getValue())
-                .flip());
+        transfer(content, channel);
         channel.force(true);
       }
       AtomicFile.replace(temporary, path);
     } catch (final IOException failure) {
       throw new MuninnPersistenceException("could not write snapshot " + path, failure);
+    }
+  }
+
+  /** The number of bytes that {@link #transfer} writes. */
+  public static long transferSize(final ChunkedBuffer content) {
+    return content.size() + SnapshotFormat.CHECKSUM_BYTES;
+  }
+
+  /** Writes exactly what a snapshot file consists of. */
+  public static void transfer(final ChunkedBuffer content, final WritableByteChannel target)
+      throws IOException {
+    final CRC32C checksum = new CRC32C();
+    for (final ByteBuffer chunk : content.contents()) {
+      checksum.update(chunk.duplicate());
+      AtomicFile.writeFully(target, chunk);
+    }
+    AtomicFile.writeFully(
+        target,
+        ByteBuffer.allocate(SnapshotFormat.CHECKSUM_BYTES)
+            .putInt((int) checksum.getValue())
+            .flip());
+  }
+
+  /** Replaces everything in the keyspace, unless the file is damaged. */
+  public void replace(final Keyspace keyspace) {
+    boolean verified = false;
+    try {
+      verify();
+      verified = true;
+      keyspace.databases().forEach(Db::clear);
+      load(keyspace);
+    } catch (final MuninnPersistenceException failure) {
+      // Better nothing than half of it.
+      if (verified) {
+        keyspace.databases().forEach(Db::clear);
+      }
+      throw failure;
+    } catch (final EOFException _) {
+      throw corrupt("it ends too early");
+    } catch (final IOException failure) {
+      throw new MuninnPersistenceException("could not read snapshot " + path, failure);
     }
   }
 

@@ -6,6 +6,7 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 /** Syntax of the server, transaction, messaging and generic key commands. */
 final class GeneralSyntax {
@@ -15,6 +16,7 @@ final class GeneralSyntax {
   static void define(final CommandTable table) {
     ConnectionSyntax.define(table);
     defineServer(table);
+    defineReplication(table);
     defineTransactions(table);
     definePubSub(table);
     defineKeys(table);
@@ -53,6 +55,27 @@ final class GeneralSyntax {
         UNLIMITED,
         args -> new SubscriptionCommand.Unsubscribe(SubscriptionCommand.Kind.PATTERN, args));
     table.define("PUBLISH", 2, args -> new ServerCommand.Publish(args.get(0), args.get(1)));
+  }
+
+  private static void defineReplication(final CommandTable table) {
+    table.define("REPLICAOF", 2, GeneralSyntax::replicaOf);
+    table.define("SLAVEOF", 2, GeneralSyntax::replicaOf);
+    table.define(
+        "REPLSYNC",
+        2,
+        args -> new ReplicationCommand.Synchronize(args.get(0), Arguments.integer(args.get(1))));
+    table.define(
+        "REPLACK", 1, args -> new ReplicationCommand.Acknowledge(Arguments.integer(args.get(0))));
+  }
+
+  private static Command replicaOf(final List<Bytes> args) {
+    if (Arguments.keyword(args.get(0)).equals("NO")
+        && Arguments.keyword(args.get(1)).equals("ONE")) {
+      return new ReplicationCommand.ReplicaOf(Optional.empty());
+    }
+    final int port = Arguments.integerBetween(args.get(1), 1, 65_535, "Invalid master port");
+    return new ReplicationCommand.ReplicaOf(
+        Optional.of(new ReplicationCommand.Address(args.get(0).toString(), port)));
   }
 
   private static void defineTransactions(final CommandTable table) {

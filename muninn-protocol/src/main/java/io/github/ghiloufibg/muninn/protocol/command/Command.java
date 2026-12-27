@@ -4,6 +4,7 @@ package io.github.ghiloufibg.muninn.protocol.command;
 public sealed interface Command
     permits ConnectionCommand,
         ServerCommand,
+        ReplicationCommand,
         TransactionCommand,
         SubscriptionCommand,
         KeyCommand,

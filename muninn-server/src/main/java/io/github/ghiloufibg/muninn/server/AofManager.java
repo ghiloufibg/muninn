@@ -36,6 +36,7 @@ final class AofManager implements MutationLog {
   private FsyncPolicy policy;
   private boolean writable = true;
   private boolean rewriting;
+  private long rewriteNumber;
   private boolean lastRewriteSucceeded = true;
   private CompletableFuture<Void> backgroundRewrite = CompletableFuture.completedFuture(null);
   private CompletableFuture<Void> backgroundSync = CompletableFuture.completedFuture(null);
@@ -102,15 +103,26 @@ final class AofManager implements MutationLog {
       throw new MuninnCommandException("Background append only file rewriting already in progress");
     }
     rewriting = true;
+    final long number = ++rewriteNumber;
     final ChunkedBuffer content = AofRewriter.encode(keyspace);
     file.beginRewrite();
     backgroundRewrite =
         CompletableFuture.runAsync(
             () -> {
               final MuninnPersistenceException failure = write(content);
-              executors.executionThread().execute(() -> finishRewrite(failure));
+              executors.executionThread().execute(() -> finishRewrite(number, failure));
             },
             executors.rewriting());
+  }
+
+  @Override
+  public void startOver() {
+    // A running rewrite uses the same temporary file, and its result is worthless now.
+    backgroundRewrite.join();
+    rewriteNumber++;
+    rewriting = false;
+    file.startOver(AofRewriter.encode(keyspace));
+    sizeAfterRewrite = file.size();
   }
 
   @Override
@@ -178,7 +190,10 @@ final class AofManager implements MutationLog {
     }
   }
 
-  private void finishRewrite(final MuninnPersistenceException writeFailure) {
+  private void finishRewrite(final long number, final MuninnPersistenceException writeFailure) {
+    if (number != rewriteNumber) {
+      return;
+    }
     rewriting = false;
     try {
       if (writeFailure != null) {

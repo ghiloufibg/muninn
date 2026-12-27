@@ -188,6 +188,18 @@ public final class AppendOnlyFile implements AutoCloseable {
     }
   }
 
+  /** Replaces the whole log with other content, dropping whatever was still pending. */
+  public void startOver(final ChunkedBuffer content) {
+    beginRewrite();
+    try {
+      writeRewrite(path, content);
+    } catch (final MuninnPersistenceException failure) {
+      abandonRewrite();
+      throw failure;
+    }
+    completeRewrite();
+  }
+
   public void abandonRewrite() {
     sinceRewrite = null;
     try {

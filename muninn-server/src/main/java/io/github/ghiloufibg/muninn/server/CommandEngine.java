@@ -8,6 +8,7 @@ import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ListCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SubscriptionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.TransactionCommand;
@@ -38,6 +39,10 @@ final class CommandEngine {
 
   private static final Logger LOG = LoggerFactory.getLogger(CommandEngine.class);
 
+  private static final Resp ROLE_CHANGED =
+      Resp.error(
+          "UNBLOCKED",
+          "force unblock from blocking operation, instance state changed (master -> replica?)");
   private static final Duration EXPIRY_BUDGET = Duration.ofMillis(5);
 
   /** A parsed command along with the arguments it was parsed from. */
@@ -48,6 +53,9 @@ final class CommandEngine {
   private final Transactions transactions;
   private final Credentials credentials;
   private final KeyspaceNotifier notifier;
+  private final ReplicationFeed feed;
+  private final Replication replication;
+  private final ConfigRegistry registry;
   private final PubSub pubSub = new PubSub(this::push);
   private final BlockedClients blocked = new BlockedClients();
   private final Queue<Session> resumable = new ArrayDeque<>();
@@ -68,6 +76,7 @@ final class CommandEngine {
       final ServerConfig config,
       final SnapshotManager snapshots,
       final MutationLog mutationLog,
+      final Replication.LinkFactory links,
       final LongSupplier nanoTime) {
     this.nanoTime = nanoTime;
     this.credentials = new Credentials(config.password());
@@ -79,11 +88,12 @@ final class CommandEngine {
     evictor.setMaxBytes(config.maxMemory());
     evictor.setPolicy(config.evictionPolicy());
     this.notifier = new KeyspaceNotifier(pubSub, config.notifiedEvents());
+    this.feed = new ReplicationFeed(keyspace, config.replication(), nanoTime, deliveries::add);
+    this.registry = adjustableConfig(config);
     this.startedAt = keyspace.clock().millis();
     final Propagation propagation = new Propagation();
     final ServerCommands serverCommands =
-        new ServerCommands(
-            keyspace, describeServer(), adjustableConfig(config), snapshots, mutationLog, pubSub);
+        new ServerCommands(keyspace, describeServer(), registry, snapshots, mutationLog, pubSub);
     this.executor =
         new CommandExecutor(
             keyspace,
@@ -91,9 +101,12 @@ final class CommandEngine {
             propagation,
             mutationLog,
             evictor,
-            notifier);
+            notifier,
+            feed);
+    this.replication = new Replication(keyspace, executor, mutationLog, feed, links);
     this.transactions = new Transactions(keyspace, executor);
     keyspace.onChange(this::onChange);
+    config.replication().primary().ifPresent(replication::follow);
   }
 
   private void onChange(final int database, final Bytes key, final ChangeListener.Change change) {
@@ -117,6 +130,7 @@ final class CommandEngine {
   void disconnect(final Session session) {
     sessions.remove(session);
     pubSub.removeAll(session);
+    feed.detach(session);
     blocked.unblock(session);
     session.deferredRequests().clear();
     session.markClosing();
@@ -166,6 +180,7 @@ final class CommandEngine {
 
   /** Replies are released only here, so that later durability work can run before them. */
   void endBatch() {
+    feed.flush();
     try {
       mutationLog.flush();
     } catch (final MuninnPersistenceException failure) {
@@ -192,10 +207,12 @@ final class CommandEngine {
     expiryCycle.run(EXPIRY_BUDGET);
     snapshots.tick();
     mutationLog.tick();
+    feed.tick();
     endBatch();
   }
 
   void close() {
+    replication.close();
     List.copyOf(sessions).forEach(this::disconnect);
     endBatch();
     mutationLog.close();
@@ -283,6 +300,10 @@ final class CommandEngine {
 
   private void process(final Session session, final Request request) {
     processedCommands++;
+    if (feed.isReplica(session)) {
+      handleReplica(session, request.command());
+      return;
+    }
     if (request.command() instanceof ConnectionCommand.Authenticate attempt
         && !session.isInTransaction()) {
       reply(session, CommandExecutor.orError(() -> authenticate(session, attempt)));
@@ -299,6 +320,9 @@ final class CommandEngine {
       final List<Resp> confirmations = pubSub.execute(session, command);
       confirmations.subList(0, confirmations.size() - 1).forEach(each -> push(session, each));
       reply(session, confirmations.getLast());
+    } else if (request.command() instanceof ReplicationCommand command
+        && !session.isInTransaction()) {
+      executeReplication(session, command);
     } else {
       final boolean mayBlock = !session.isInTransaction();
       final Resp reply = execute(session, request);
@@ -316,6 +340,44 @@ final class CommandEngine {
     if (request.command() instanceof ConnectionCommand.Quit) {
       disconnect(session);
     }
+  }
+
+  /** From a replica nothing else is expected, and a reply would garble the stream it receives. */
+  private void handleReplica(final Session session, final Command command) {
+    session.replies().skipReply();
+    if (command instanceof ReplicationCommand.Acknowledge progress) {
+      feed.acknowledge(session, progress.offset());
+    } else {
+      disconnect(session);
+    }
+  }
+
+  private void executeReplication(final Session session, final ReplicationCommand command) {
+    try {
+      switch (command) {
+        case ReplicationCommand.Synchronize request -> replication.attach(session, request);
+        case ReplicationCommand.ReplicaOf change -> reply(session, changeRole(change.primary()));
+        case ReplicationCommand.Acknowledge _ ->
+            throw new MuninnCommandException("only replicas may acknowledge");
+      }
+    } catch (final MuninnCommandException error) {
+      reply(session, CommandExecutor.toReply(error));
+    }
+  }
+
+  private Resp changeRole(final Optional<ReplicationCommand.Address> primary) {
+    final Resp reply = primary.map(replication::follow).orElseGet(replication::promote);
+    registry.record(
+        "replicaof", primary.map(address -> address.host() + " " + address.port()).orElse(""));
+    if (primary.isPresent()) {
+      // They wait to change data, which only the primary may do now.
+      blocked.sessions().forEach(waiting -> release(waiting, ROLE_CHANGED));
+    }
+    return reply;
+  }
+
+  Replication replication() {
+    return replication;
   }
 
   private Resp authenticate(final Session session, final ConnectionCommand.Authenticate attempt) {
@@ -351,7 +413,7 @@ final class CommandEngine {
             Resp.bulk("mode"),
             Resp.bulk("standalone"),
             Resp.bulk("role"),
-            Resp.bulk("master"),
+            Resp.bulk(replication.isReplica() ? "replica" : "master"),
             Resp.bulk("modules"),
             Resp.array()));
   }
@@ -396,17 +458,18 @@ final class CommandEngine {
   }
 
   private ConfigRegistry adjustableConfig(final ServerConfig config) {
-    final ConfigRegistry registry = new ConfigRegistry(config.settings());
-    registry.allowUpdates(
+    final ConfigRegistry adjustable = new ConfigRegistry(config.settings());
+    adjustable.allowUpdates(
         "maxmemory", value -> evictor.setMaxBytes(ServerConfig.parseMemory(value)));
-    registry.allowUpdates(
+    adjustable.allowUpdates(
         "maxmemory-policy", value -> evictor.setPolicy(ServerConfig.parsePolicy(value)));
-    registry.allowUpdates("notify-keyspace-events", notifier::configure);
-    registry.allowUpdates("requirepass", credentials::change);
+    adjustable.allowUpdates("notify-keyspace-events", notifier::configure);
+    adjustable.allowUpdates("requirepass", credentials::change);
     if (mutationLog instanceof AofManager aof) {
-      registry.allowUpdates("appendfsync", value -> aof.setPolicy(ServerConfig.parseFsync(value)));
+      adjustable.allowUpdates(
+          "appendfsync", value -> aof.setPolicy(ServerConfig.parseFsync(value)));
     }
-    return registry;
+    return adjustable;
   }
 
   private ServerInfo describeServer() {
@@ -452,6 +515,7 @@ final class CommandEngine {
           fields.putAll(mutationLog.describe());
           return fields;
         });
+    info.addSection("replication", () -> replication.describe());
     info.addSection("keyspace", this::describeKeyspace);
     return info;
   }

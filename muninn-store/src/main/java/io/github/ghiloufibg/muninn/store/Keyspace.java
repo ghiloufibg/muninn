@@ -17,7 +17,7 @@ public final class Keyspace {
 
   private ChangeListener listener = (_, _, _) -> {};
   private Instant frozenTime;
-  private boolean expirySuspended;
+  private ExpiryMode expiryMode = ExpiryMode.REMOVE;
   private long usedBytes;
   private long lastVersion;
   private long mutations;
@@ -81,16 +81,12 @@ public final class Keyspace {
     listener = newListener;
   }
 
-  /**
-   * While suspended, expired keys stay visible. Replaying a log needs this: a command logged before
-   * a key expired must still find that key, although its expiry has passed since.
-   */
-  public void suspendExpiry(final boolean suspended) {
-    expirySuspended = suspended;
+  public void setExpiryMode(final ExpiryMode mode) {
+    expiryMode = mode;
   }
 
-  boolean isExpirySuspended() {
-    return expirySuspended;
+  ExpiryMode expiryMode() {
+    return expiryMode;
   }
 
   void notifyChange(final int database, final Bytes key, final ChangeListener.Change change) {

@@ -1,6 +1,7 @@
 package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.persistence.ChunkedBuffer;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.ProtocolVersion;
 import io.github.ghiloufibg.muninn.protocol.Resp;
@@ -37,6 +38,9 @@ final class EngineHarness {
               Runnable::run,
               Runnable::run),
           new RecordingLog(),
+          (_, _) -> {
+            throw new UnsupportedOperationException("no network here");
+          },
           () -> now * 1_000_000);
 
   Client connect() {
@@ -117,6 +121,18 @@ final class EngineHarness {
     public void useProtocol(final ProtocolVersion version) {}
 
     @Override
+    public void skipReply() {}
+
+    @Override
+    public void stream(final byte[] commands) {}
+
+    @Override
+    public void sendSnapshot(final ChunkedBuffer snapshot) {}
+
+    @Override
+    public void closeNow() {}
+
+    @Override
     public void closeAfterReplies() {}
   }
 
@@ -141,6 +157,9 @@ final class EngineHarness {
 
     @Override
     public void rewrite() {}
+
+    @Override
+    public void startOver() {}
 
     @Override
     public Map<String, Object> describe() {

@@ -3,6 +3,7 @@ package io.github.ghiloufibg.muninn.server;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.RespLimits;
 import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
+import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -63,7 +64,9 @@ public final class MuninnServer implements AutoCloseable {
     }
     final SnapshotManager snapshots =
         new SnapshotManager(keyspace, snapshotFile, config.savePoints(), background, loop::submit);
-    this.engine = new CommandEngine(keyspace, config, snapshots, mutationLog, System::nanoTime);
+    this.engine =
+        new CommandEngine(
+            keyspace, config, snapshots, mutationLog, this::openLink, System::nanoTime);
     this.serverSocket = new ServerSocket();
   }
 
@@ -89,6 +92,15 @@ public final class MuninnServer implements AutoCloseable {
         loader.openLog(config.appendOnlyPath(), snapshotFile),
         config,
         new AofManager.Executors(background, syncing, loop::submit));
+  }
+
+  private Replication.PrimaryLink openLink(
+      final ReplicationCommand.Address primary, final Replication replication) {
+    return ReplicaLink.open(
+        primary,
+        replication,
+        new ReplicaLink.Environment(
+            config.replication(), config.snapshotPath().getParent(), parser, loop::submit));
   }
 
   public int port() {
@@ -169,7 +181,14 @@ public final class MuninnServer implements AutoCloseable {
     final Transport transport =
         tls.isPresent() ? Transport.encrypted(socket, tls.get()) : Transport.plain(socket);
     final ClientConnection connection =
-        new ClientConnection(transport, parser, limits, config.maxPushBytes(), loop, engine);
+        new ClientConnection(
+            transport,
+            parser,
+            limits,
+            new ClientConnection.OutputLimits(
+                config.maxPushBytes(), config.replication().maxOutputBytes()),
+            loop,
+            engine);
     connections.add(connection);
     connection.start(() -> connections.remove(connection));
     if (serverSocket.isClosed()) {

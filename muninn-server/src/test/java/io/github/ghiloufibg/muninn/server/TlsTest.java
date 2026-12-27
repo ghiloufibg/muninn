@@ -9,11 +9,15 @@ import io.github.ghiloufibg.muninn.core.exception.MuninnProtocolException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.List;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 import org.junit.jupiter.api.BeforeAll;
@@ -143,6 +147,39 @@ class TlsTest {
         MuninnClient client = connect(fixture)) {
       assertThat(client.call("CONFIG", "GET", "*").toString()).doesNotContain(PASSWORD);
     }
+  }
+
+  @Test
+  void replicas_can_encrypt_their_connection_to_the_primary()
+      throws IOException, GeneralSecurityException {
+    final Path pem = directory.resolve("ca.pem");
+    final byte[] certificate =
+        KeyStore.getInstance(keystore.toFile(), PASSWORD.toCharArray())
+            .getCertificate("muninn")
+            .getEncoded();
+    Files.writeString(
+        pem,
+        "-----BEGIN CERTIFICATE-----\n"
+            + Base64.getMimeEncoder().encodeToString(certificate)
+            + "\n-----END CERTIFICATE-----\n");
+    try (ServerFixture primary = start();
+        MuninnClient writer = connect(primary);
+        ServerFixture trusted = replicaOf(primary, "tls-ca-cert-file", pem.toString());
+        ServerFixture suspicious = replicaOf(primary)) {
+      writer.call("SET", "k", "x".repeat(1_000_000));
+      final MuninnClient reader = trusted.connect();
+      ReplicationTest.await(() -> reader.call("GET", "k").equals(writer.call("GET", "k")));
+      assertThat(ReplicationTest.info(suspicious.connect(), "master_link_status"))
+          .isEqualTo("down");
+    }
+  }
+
+  private static ServerFixture replicaOf(final ServerFixture primary, final String... settings) {
+    final List<String> all =
+        new ArrayList<>(
+            List.of("replicaof", "127.0.0.1 " + primary.server().port(), "tls-replication", "yes"));
+    all.addAll(List.of(settings));
+    return ServerFixture.start(all.toArray(String[]::new));
   }
 
   private static ServerFixture start(final String... settings) {

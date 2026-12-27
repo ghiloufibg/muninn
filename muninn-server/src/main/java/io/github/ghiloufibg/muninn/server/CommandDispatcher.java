@@ -7,6 +7,7 @@ import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.HashCommand;
 import io.github.ghiloufibg.muninn.protocol.command.KeyCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ListCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SetCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SortedSetCommand;
@@ -53,7 +54,7 @@ final class CommandDispatcher {
     return switch (command) {
       case ConnectionCommand connection -> dispatchConnection(session, connection);
       case ServerCommand serverCommand -> server.execute(db, serverCommand);
-      case TransactionCommand _, SubscriptionCommand _ ->
+      case TransactionCommand _, SubscriptionCommand _, ReplicationCommand _ ->
           throw new IllegalArgumentException("the engine handles session state");
       case KeyCommand key -> keys.execute(db, key);
       case StringCommand string -> strings.execute(db, string);

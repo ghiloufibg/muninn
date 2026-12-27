@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.ghiloufibg.muninn.client.MuninnClient;
 import io.github.ghiloufibg.muninn.protocol.Resp;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -13,6 +14,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -30,9 +32,11 @@ class SoakTest {
 
   @Test
   void nothing_leaks_or_diverges_under_mixed_load()
-      throws InterruptedException, ExecutionException {
+      throws InterruptedException, ExecutionException, IOException {
     final String before;
-    try (ServerFixture fixture = start()) {
+    try (ServerFixture fixture = start();
+        CuttableProxy network = new CuttableProxy(fixture.server().port());
+        ServerFixture replica = ServerFixture.start("replicaof", "127.0.0.1 " + network.port())) {
       final long deadline = System.nanoTime() + DURATION.toNanos();
       try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
         final List<Future<?>> workers = new ArrayList<>();
@@ -40,6 +44,7 @@ class SoakTest {
           final int seed = id;
           workers.add(executor.submit(() -> work(fixture, seed, deadline)));
         }
+        workers.add(executor.submit(() -> cutRepeatedly(network, deadline)));
         for (final Future<?> worker : workers) {
           worker.get();
         }
@@ -52,12 +57,24 @@ class SoakTest {
       assertThat(info(client, "pubsub_channels")).isZero();
       assertThat(info(client, "pubsub_patterns")).isZero();
       before = RandomCommands.dump(client);
+      final MuninnClient reader = replica.connect();
+      ReplicationTest.await(
+          () ->
+              info(reader, "slave_repl_offset") == info(client, "master_repl_offset")
+                  && RandomCommands.dump(reader).equals(RandomCommands.dump(client)));
     }
     try (ServerFixture fixture = start()) {
       final MuninnClient client = fixture.connect();
       assertThat(RandomCommands.dump(client)).isEqualTo(before);
       client.call("FLUSHALL");
       assertThat(info(client, "used_memory")).isZero();
+    }
+  }
+
+  private static void cutRepeatedly(final CuttableProxy network, final long deadline) {
+    while (System.nanoTime() < deadline) {
+      LockSupport.parkNanos(Duration.ofMillis(700).toNanos());
+      network.cut();
     }
   }
 
@@ -122,7 +139,7 @@ class SoakTest {
   }
 
   private static void awaitOnlyClient(final MuninnClient client) throws InterruptedException {
-    while (info(client, "connected_clients") > 1) {
+    while (info(client, "connected_clients") > 1 + info(client, "connected_slaves")) {
       Thread.sleep(5);
     }
   }

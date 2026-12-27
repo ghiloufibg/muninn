@@ -16,6 +16,7 @@ public final class Db {
 
   public static final long ABSENT_VERSION = 0;
 
+  private static final int MAX_RANDOM_KEY_ATTEMPTS = 10_000;
   private static final int EXPIRY_BYTES = MemoryEstimates.DICT_NODE + MemoryEstimates.OBJECT;
 
   private static final class Slot {
@@ -174,6 +175,9 @@ public final class Db {
 
   /** Samples random keys that have an expiry and removes the expired ones, returning how many. */
   int expireSample(final int sampleSize) {
+    if (keyspace.expiryMode() != ExpiryMode.REMOVE) {
+      return 0;
+    }
     int expired = 0;
     for (int i = 0; i < sampleSize && !expiries.isEmpty(); i++) {
       final Dict.Entry<Long> candidate = expiries.randomEntry(keyspace.random());
@@ -233,7 +237,8 @@ public final class Db {
   }
 
   public Optional<Bytes> randomKey() {
-    while (!slots.isEmpty()) {
+    // Expired keys that are merely hidden could be all there is, so this has to give up some time.
+    for (int attempt = 0; attempt < MAX_RANDOM_KEY_ATTEMPTS && !slots.isEmpty(); attempt++) {
       final Bytes key = slots.randomEntry(keyspace.random()).key();
       if (liveSlot(key) != null) {
         return Optional.of(key);
@@ -288,7 +293,9 @@ public final class Db {
 
   private Slot liveSlot(final Bytes key) {
     if (isExpired(key)) {
-      expire(key);
+      if (keyspace.expiryMode() == ExpiryMode.REMOVE) {
+        expire(key);
+      }
       return null;
     }
     return slots.get(key);
@@ -300,7 +307,7 @@ public final class Db {
   }
 
   private boolean isDue(final long epochMillis) {
-    return !keyspace.isExpirySuspended() && epochMillis <= keyspace.clock().millis();
+    return keyspace.expiryMode() != ExpiryMode.IGNORE && epochMillis <= keyspace.clock().millis();
   }
 
   private void expire(final Bytes key) {

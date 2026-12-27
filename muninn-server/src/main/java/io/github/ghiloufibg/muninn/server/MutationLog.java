@@ -26,6 +26,9 @@ interface MutationLog extends AutoCloseable {
   /** Starts compacting the log in the background. */
   void rewrite();
 
+  /** Replaces the whole log after the keyspace was given entirely different content. */
+  void startOver();
+
   Map<String, Object> describe();
 
   @Override

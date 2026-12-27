@@ -4,10 +4,12 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.persistence.FsyncPolicy;
+import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
 import io.github.ghiloufibg.muninn.store.EncodingLimits;
 import io.github.ghiloufibg.muninn.store.EvictionPolicy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -36,9 +38,12 @@ public record ServerConfig(
     String notifiedEvents,
     Optional<Path> tlsKeystore,
     String tlsKeystorePassword,
+    ReplicationConfig replication,
     Map<String, String> settings) {
 
   private static final String TLS_KEYSTORE_PASSWORD = "tls-keystore-password";
+
+  private static final String PRIMARY_PASSWORD = "masterauth";
 
   private static final Map<String, String> DEFAULTS =
       Map.ofEntries(
@@ -60,11 +65,19 @@ public record ServerConfig(
           Map.entry("notify-keyspace-events", ""),
           Map.entry("tls-keystore", ""),
           Map.entry(TLS_KEYSTORE_PASSWORD, ""),
+          Map.entry("replicaof", ""),
+          Map.entry(PRIMARY_PASSWORD, ""),
+          Map.entry("tls-replication", "no"),
+          Map.entry("tls-ca-cert-file", ""),
+          Map.entry("repl-backlog-size", "1mb"),
+          Map.entry("repl-timeout", "60"),
+          Map.entry("replica-output-limit", "256mb"),
           Map.entry("appendonly", "no"),
           Map.entry("appendfilename", "appendonly.aof"),
           Map.entry("appendfsync", "everysec"),
           Map.entry("auto-aof-rewrite-min-size", "64mb"));
 
+  private static final long MAX_BACKLOG_BYTES = 1L << 30;
   private static final Pattern MEMORY_SIZE = Pattern.compile("(\\d{1,15})(|b|kb|mb|gb)");
 
   /** Takes alternating names and values. Anything not named keeps its default. */
@@ -105,15 +118,45 @@ public record ServerConfig(
         integer(settings, "maxclients", 1, 1_000_000),
         settings.get("requirepass"),
         settings.get("notify-keyspace-events"),
-        Optional.of(settings.get("tls-keystore")).filter(name -> !name.isEmpty()).map(Path::of),
+        optional(settings, "tls-keystore").map(Path::of),
         settings.get(TLS_KEYSTORE_PASSWORD),
+        replication(settings),
         withoutSecrets(settings));
+  }
+
+  private static ReplicationConfig replication(final Map<String, String> settings) {
+    final long backlogBytes = parseMemory(settings.get("repl-backlog-size"));
+    if (backlogBytes < 1 || backlogBytes > MAX_BACKLOG_BYTES) {
+      throw new MuninnCommandException("'repl-backlog-size' must be between 1 byte and 1gb");
+    }
+    return new ReplicationConfig(
+        optional(settings, "replicaof").map(ServerConfig::parseAddress),
+        settings.get(PRIMARY_PASSWORD),
+        yesOrNo(settings, "tls-replication"),
+        optional(settings, "tls-ca-cert-file").map(Path::of),
+        (int) backlogBytes,
+        Duration.ofSeconds(integer(settings, "repl-timeout", 1, 86_400)),
+        parseMemory(settings.get("replica-output-limit")));
+  }
+
+  private static ReplicationCommand.Address parseAddress(final String text) {
+    final String[] parts = text.split(" ");
+    final long port = parts.length == 2 ? Numbers.parseLong(Bytes.of(parts[1])).orElse(0) : 0;
+    if (port < 1 || port > 65_535) {
+      throw new MuninnCommandException("'replicaof' must be a host and a port");
+    }
+    return new ReplicationCommand.Address(parts[0], (int) port);
+  }
+
+  private static Optional<String> optional(final Map<String, String> settings, final String name) {
+    return Optional.of(settings.get(name)).filter(value -> !value.isEmpty());
   }
 
   /** Clients can read these. The password they log in with is no secret to them. */
   private static Map<String, String> withoutSecrets(final Map<String, String> settings) {
     final Map<String, String> visible = new HashMap<>(settings);
     visible.remove(TLS_KEYSTORE_PASSWORD);
+    visible.remove(PRIMARY_PASSWORD);
     return Map.copyOf(visible);
   }
 

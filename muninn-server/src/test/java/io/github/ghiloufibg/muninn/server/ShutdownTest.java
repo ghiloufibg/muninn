@@ -27,7 +27,10 @@ class ShutdownTest {
     for (int i = 0; i < requests; i++) {
       client.send("GET", "big");
     }
-    fixture.connect().call("PING");
+    final MuninnClient observer = fixture.connect();
+    ReplicationTest.await(
+        () ->
+            Long.parseLong(ReplicationTest.info(observer, "total_commands_processed")) > requests);
     final CompletableFuture<Void> closing = CompletableFuture.runAsync(fixture.server()::close);
     int received = 0;
     try {

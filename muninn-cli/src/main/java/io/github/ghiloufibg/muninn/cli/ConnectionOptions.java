@@ -1,21 +1,13 @@
 package io.github.ghiloufibg.muninn.cli;
 
 import io.github.ghiloufibg.muninn.client.MuninnClient;
+import io.github.ghiloufibg.muninn.core.TlsClient;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.GeneralSecurityException;
-import java.security.KeyStore;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManagerFactory;
 
 /** Where and how the client connects, followed by the command to run, if any. */
 record ConnectionOptions(
@@ -66,7 +58,8 @@ record ConnectionOptions(
     // No timeout, because blocking commands and subscriptions may wait forever.
     final MuninnClient client =
         encrypted
-            ? MuninnClient.connectSecurely(host, port, Duration.ZERO, trust())
+            ? MuninnClient.connectSecurely(
+                host, port, Duration.ZERO, TlsClient.trusting(trustedCertificates))
             : MuninnClient.connect(host, port, Duration.ZERO);
     if (password.isPresent()
         && client.call("AUTH", password.get()) instanceof Resp.ErrorReply error) {
@@ -74,31 +67,6 @@ record ConnectionOptions(
       throw new MuninnCommandException(error.message());
     }
     return client;
-  }
-
-  /** Trusts the given certificates only, or else those the JVM trusts. */
-  private SSLContext trust() {
-    try {
-      if (trustedCertificates.isEmpty()) {
-        return SSLContext.getDefault();
-      }
-      final KeyStore trusted = KeyStore.getInstance(KeyStore.getDefaultType());
-      trusted.load(null, null);
-      try (InputStream input = Files.newInputStream(trustedCertificates.get())) {
-        for (final Certificate certificate :
-            CertificateFactory.getInstance("X.509").generateCertificates(input)) {
-          trusted.setCertificateEntry("trusted-" + trusted.size(), certificate);
-        }
-      }
-      final TrustManagerFactory managers =
-          TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-      managers.init(trusted);
-      final SSLContext context = SSLContext.getInstance("TLS");
-      context.init(null, managers.getTrustManagers(), null);
-      return context;
-    } catch (final IOException | GeneralSecurityException failure) {
-      throw new MuninnCommandException("could not load certificates: " + failure.getMessage());
-    }
   }
 
   private static int parsePort(final String text) {

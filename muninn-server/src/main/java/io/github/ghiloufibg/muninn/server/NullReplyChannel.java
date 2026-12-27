@@ -1,5 +1,6 @@
 package io.github.ghiloufibg.muninn.server;
 
+import io.github.ghiloufibg.muninn.persistence.ChunkedBuffer;
 import io.github.ghiloufibg.muninn.protocol.ProtocolVersion;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 
@@ -15,6 +16,18 @@ enum NullReplyChannel implements ReplyChannel {
 
   @Override
   public void useProtocol(final ProtocolVersion version) {}
+
+  @Override
+  public void skipReply() {}
+
+  @Override
+  public void stream(final byte[] commands) {}
+
+  @Override
+  public void sendSnapshot(final ChunkedBuffer snapshot) {}
+
+  @Override
+  public void closeNow() {}
 
   @Override
   public void closeAfterReplies() {}

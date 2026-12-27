@@ -3,6 +3,8 @@ package io.github.ghiloufibg.muninn.server;
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnProtocolException;
+import io.github.ghiloufibg.muninn.persistence.ChunkedBuffer;
+import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.ProtocolVersion;
 import io.github.ghiloufibg.muninn.protocol.RequestDecoder;
 import io.github.ghiloufibg.muninn.protocol.Resp;
@@ -12,11 +14,13 @@ import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.channels.Channels;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
@@ -46,12 +50,19 @@ final class ClientConnection implements ReplyChannel {
 
     record UseProtocol(ProtocolVersion version) implements Outgoing {}
 
+    record Commands(byte[] encoded) implements Outgoing {}
+
+    record Snapshot(ChunkedBuffer content) implements Outgoing {}
+
     record Close() implements Outgoing {}
   }
 
+  /** How many bytes a client may be behind on what it did not ask for one by one. */
+  record OutputLimits(long subscriber, long replica) {}
+
   private final Transport transport;
   private final CommandParser parser;
-  private final long maxPushBytes;
+  private final OutputLimits outputLimits;
   private final RespLimits limits;
   private final RequestDecoder decoder;
   private final ExecutionLoop loop;
@@ -61,7 +72,7 @@ final class ClientConnection implements ReplyChannel {
   private final Semaphore requestSlots = new Semaphore(MAX_REQUESTS_IN_FLIGHT);
   private final AtomicLong pendingPushBytes = new AtomicLong();
   private volatile boolean writerDone;
-  private Thread writer;
+  private final CountDownLatch finished = new CountDownLatch(1);
   private boolean overflowed;
   private boolean authenticating;
 
@@ -69,12 +80,12 @@ final class ClientConnection implements ReplyChannel {
       final Transport transport,
       final CommandParser parser,
       final RespLimits limits,
-      final long maxPushBytes,
+      final OutputLimits outputLimits,
       final ExecutionLoop loop,
       final CommandEngine engine) {
     this.transport = transport;
     this.parser = parser;
-    this.maxPushBytes = maxPushBytes;
+    this.outputLimits = outputLimits;
     this.limits = limits;
     this.decoder = new RequestDecoder(limits);
     this.loop = loop;
@@ -85,14 +96,14 @@ final class ClientConnection implements ReplyChannel {
   void start(final Runnable onClosed) {
     loop.submit(() -> engine.connect(session));
     Thread.ofVirtual().name("muninn-reader").start(this::readRequests);
-    writer =
-        Thread.ofVirtual()
-            .name("muninn-writer")
-            .start(
-                () -> {
-                  writeReplies();
-                  onClosed.run();
-                });
+    Thread.ofVirtual()
+        .name("muninn-writer")
+        .start(
+            () -> {
+              writeReplies();
+              onClosed.run();
+              finished.countDown();
+            });
   }
 
   @Override
@@ -108,17 +119,42 @@ final class ClientConnection implements ReplyChannel {
    */
   @Override
   public void push(final Resp message) {
-    if (writerDone || overflowed) {
-      return;
-    }
     final long bytes = sizeOf(message);
-    if (pendingPushBytes.addAndGet(bytes) > maxPushBytes) {
-      overflowed = true;
-      LOG.warn("Disconnecting a subscriber that is more than {} bytes behind", maxPushBytes);
-      Thread.ofVirtual().name("muninn-closer").start(this::closeNow);
-      return;
+    if (reserve(bytes, outputLimits.subscriber())) {
+      outgoing.add(new Outgoing.Push(message, bytes));
     }
-    outgoing.add(new Outgoing.Push(message, bytes));
+  }
+
+  @Override
+  public void stream(final byte[] commands) {
+    if (reserve(commands.length, outputLimits.replica())) {
+      outgoing.add(new Outgoing.Commands(commands));
+    }
+  }
+
+  @Override
+  public void sendSnapshot(final ChunkedBuffer snapshot) {
+    if (!writerDone) {
+      outgoing.add(new Outgoing.Snapshot(snapshot));
+    }
+  }
+
+  @Override
+  public void skipReply() {
+    requestSlots.release();
+  }
+
+  private boolean reserve(final long bytes, final long limit) {
+    if (writerDone || overflowed) {
+      return false;
+    }
+    if (pendingPushBytes.addAndGet(bytes) > limit) {
+      overflowed = true;
+      LOG.warn("Disconnecting a subscriber or replica that is more than {} bytes behind", limit);
+      Thread.ofVirtual().name("muninn-closer").start(this::closeNow);
+      return false;
+    }
+    return true;
   }
 
   @Override
@@ -194,7 +230,8 @@ final class ClientConnection implements ReplyChannel {
     }
   }
 
-  private void encode(final Outgoing next, final RespEncoder encoder) {
+  private void write(final Outgoing next, final RespEncoder encoder, final OutputStream output)
+      throws IOException {
     switch (next) {
       case Outgoing.Reply reply -> {
         encoder.encode(reply.value());
@@ -204,6 +241,15 @@ final class ClientConnection implements ReplyChannel {
         encoder.encode(push.message());
         pendingPushBytes.addAndGet(-push.bytes());
       }
+      case Outgoing.Commands commands -> {
+        encoder.drainTo(output);
+        output.write(commands.encoded());
+        pendingPushBytes.addAndGet(-commands.encoded().length);
+      }
+      case Outgoing.Snapshot snapshot -> {
+        encoder.drainTo(output);
+        SnapshotFile.transfer(snapshot.content(), Channels.newChannel(output));
+      }
       case Outgoing.UseProtocol change -> encoder.useVersion(change.version());
       case Outgoing.Close _ -> throw new IllegalArgumentException("nothing to encode");
     }
@@ -212,7 +258,7 @@ final class ClientConnection implements ReplyChannel {
   /** Gives the replies already sent some time to reach the client, then closes regardless. */
   void finish(final Duration patience) {
     try {
-      if (!patience.isPositive() || !writer.join(patience)) {
+      if (!finished.await(patience.toNanos(), TimeUnit.NANOSECONDS)) {
         closeNow();
       }
     } catch (final InterruptedException _) {
@@ -221,7 +267,8 @@ final class ClientConnection implements ReplyChannel {
     }
   }
 
-  private void closeNow() {
+  @Override
+  public void closeNow() {
     try {
       transport.abort();
     } catch (final IOException failure) {
@@ -244,7 +291,7 @@ final class ClientConnection implements ReplyChannel {
       final RespEncoder encoder = new RespEncoder();
       Outgoing next = outgoing.take();
       while (!(next instanceof Outgoing.Close)) {
-        encode(next, encoder);
+        write(next, encoder, output);
         if (outgoing.isEmpty() || encoder.length() >= WRITE_BATCH) {
           encoder.drainTo(output);
         }

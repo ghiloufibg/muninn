@@ -129,6 +129,10 @@ final class BlockedClients {
         : OptionalLong.of(withDeadline.getFirst().deadline);
   }
 
+  List<Session> sessions() {
+    return List.copyOf(bySession.keySet());
+  }
+
   int size() {
     return bySession.size();
   }

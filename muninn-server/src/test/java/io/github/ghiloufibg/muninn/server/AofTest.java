@@ -8,6 +8,7 @@ import io.github.ghiloufibg.muninn.client.MuninnClient;
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
 import io.github.ghiloufibg.muninn.persistence.AppendOnlyFile;
+import io.github.ghiloufibg.muninn.persistence.ChunkedBuffer;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.ProtocolVersion;
 import io.github.ghiloufibg.muninn.protocol.Resp;
@@ -236,6 +237,7 @@ class AofTest {
             AppendOnlyFile.open(full, 0),
             config,
             new AofManager.Executors(Runnable::run, Runnable::run, Runnable::run)),
+        (_, _) -> null,
         System::nanoTime);
   }
 
@@ -252,6 +254,18 @@ class AofTest {
 
               @Override
               public void push(final Resp message) {}
+
+              @Override
+              public void skipReply() {}
+
+              @Override
+              public void stream(final byte[] commands) {}
+
+              @Override
+              public void sendSnapshot(final ChunkedBuffer snapshot) {}
+
+              @Override
+              public void closeNow() {}
 
               @Override
               public void useProtocol(final ProtocolVersion version) {}

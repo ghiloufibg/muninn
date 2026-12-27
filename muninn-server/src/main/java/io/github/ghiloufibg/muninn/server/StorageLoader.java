@@ -12,6 +12,7 @@ import io.github.ghiloufibg.muninn.protocol.command.ChangesData;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
+import io.github.ghiloufibg.muninn.store.ExpiryMode;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -51,10 +52,11 @@ final class StorageLoader {
     }
     final CommandDispatcher dispatcher = CommandDispatcher.forReplay(keyspace);
     final Session loader = new Session(NullReplyChannel.INSTANCE);
-    keyspace.suspendExpiry(true);
+    keyspace.setExpiryMode(ExpiryMode.IGNORE);
     final long validLength =
-        AofReplayer.replay(path, command -> replay(dispatcher, loader, command));
-    keyspace.suspendExpiry(false);
+        AofReplayer.replay(
+            path, group -> group.forEach(command -> replay(dispatcher, loader, command)));
+    keyspace.setExpiryMode(ExpiryMode.REMOVE);
     warnIfTruncated(path, validLength);
     LOG.info("Replayed append-only file {}", path);
     return AppendOnlyFile.open(path, validLength);

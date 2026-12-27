@@ -40,14 +40,15 @@ final class KeyspaceNotifier implements ChangeListener {
     flags = newFlags;
   }
 
-  /** Names the command behind the changes to come. */
+  /** Names the command behind the changes to come. If there is none, they are not published. */
   void nowRunning(final Command command) {
     running = command;
   }
 
   @Override
   public void onChange(final int database, final Bytes key, final Change change) {
-    if (flags.isEmpty()) {
+    final boolean isRemovalByStore = change == Change.EXPIRED || change == Change.EVICTED;
+    if (flags.isEmpty() || running == null && !isRemovalByStore) {
       return;
     }
     final Event event = describe(change);

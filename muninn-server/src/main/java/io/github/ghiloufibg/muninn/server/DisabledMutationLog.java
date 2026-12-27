@@ -28,6 +28,9 @@ final class DisabledMutationLog implements MutationLog {
   }
 
   @Override
+  public void startOver() {}
+
+  @Override
   public Map<String, Object> describe() {
     return Map.of("aof_enabled", 0);
   }

@@ -3,10 +3,12 @@ package io.github.ghiloufibg.muninn.server;
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
+import io.github.ghiloufibg.muninn.core.exception.MuninnProtocolException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnTypeException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.ChangesData;
 import io.github.ghiloufibg.muninn.protocol.command.GrowsMemory;
+import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.server.CommandEngine.Request;
 import io.github.ghiloufibg.muninn.store.ChangeListener;
 import io.github.ghiloufibg.muninn.store.Evictor;
@@ -31,7 +33,9 @@ final class CommandExecutor {
   private final MutationLog mutationLog;
   private final Evictor evictor;
   private final KeyspaceNotifier notifier;
+  private final ReplicationFeed feed;
 
+  private boolean readOnly;
   private boolean groupingLog;
   private boolean groupStarted;
   private long expiredKeys;
@@ -43,7 +47,9 @@ final class CommandExecutor {
       final Propagation propagation,
       final MutationLog mutationLog,
       final Evictor evictor,
-      final KeyspaceNotifier notifier) {
+      final KeyspaceNotifier notifier,
+      final ReplicationFeed feed) {
+    this.feed = feed;
     this.keyspace = keyspace;
     this.dispatcher = dispatcher;
     this.propagation = propagation;
@@ -66,6 +72,10 @@ final class CommandExecutor {
    */
   Resp executeTogether(final Session session, final List<Request> requests) {
     admit(requests);
+    return executeGroup(session, requests);
+  }
+
+  private Resp executeGroup(final Session session, final List<Request> requests) {
     final List<Resp> replies = new ArrayList<>(requests.size());
     groupingLog = true;
     for (final Request request : requests) {
@@ -73,10 +83,38 @@ final class CommandExecutor {
     }
     groupingLog = false;
     if (groupStarted) {
-      mutationLog.append(session.database(), EXEC);
+      record(session.database(), EXEC);
       groupStarted = false;
     }
     return new Resp.ArrayReply(replies);
+  }
+
+  /** While read-only, clients cannot change anything, and nothing is evicted either. */
+  void setReadOnly(final boolean isReadOnly) {
+    readOnly = isReadOnly;
+  }
+
+  /** Runs what a primary has already run, where every command must succeed as it did there. */
+  void repeat(final Session session, final List<Request> requests) {
+    final Resp reply =
+        requests.size() == 1
+            ? orError(() -> executeAdmitted(session, requests.getFirst()))
+            : executeGroup(session, requests);
+    final List<Resp> replies =
+        reply instanceof Resp.ArrayReply group && requests.size() > 1
+            ? group.elements()
+            : List.of(reply);
+    for (final Resp each : replies) {
+      if (each instanceof Resp.ErrorReply error) {
+        throw new MuninnProtocolException("a replicated command failed: " + error.message());
+      }
+    }
+  }
+
+  /** Changes the keyspace without announcing it key by key. */
+  void withoutEvents(final Runnable action) {
+    notifier.nowRunning(null);
+    action.run();
   }
 
   long expiredKeys() {
@@ -107,6 +145,13 @@ final class CommandExecutor {
   }
 
   private void admit(final List<Request> requests) {
+    if (readOnly) {
+      if (requests.stream().anyMatch(request -> request.command() instanceof ChangesData)) {
+        throw new MuninnCommandException(
+            "READONLY", "You can't write against a read only replica.");
+      }
+      return;
+    }
     if (!evictor.makeRoom()
         && requests.stream().anyMatch(request -> request.command() instanceof GrowsMemory)) {
       throw new MuninnCommandException(
@@ -130,6 +175,8 @@ final class CommandExecutor {
       final List<Bytes> logged = propagation.take(request.arguments());
       if (keyspace.mutations() != mutationsBefore) {
         log(database, logged);
+      } else if (request.command() instanceof ServerCommand.Publish) {
+        feed.append(database, logged);
       }
     }
   }
@@ -152,9 +199,14 @@ final class CommandExecutor {
 
   private void log(final int database, final List<Bytes> command) {
     if (groupingLog && !groupStarted) {
-      mutationLog.append(database, MULTI);
+      record(database, MULTI);
       groupStarted = true;
     }
+    record(database, command);
+  }
+
+  private void record(final int database, final List<Bytes> command) {
     mutationLog.append(database, command);
+    feed.append(database, command);
   }
 }

@@ -54,7 +54,8 @@ class AppendOnlyFileTest {
     for (int cut = 1; cut <= lastCommand; cut++) {
       Files.write(path, Arrays.copyOf(intact, intact.length - cut));
       final List<String> commands = new ArrayList<>();
-      final long validLength = AofReplayer.replay(path, c -> commands.add(text(c)));
+      final long validLength =
+          AofReplayer.replay(path, group -> group.forEach(command -> commands.add(text(command))));
 
       assertThat(commands).containsExactly("SELECT 0", "SET a 1");
       assertThat(validLength).isEqualTo(intact.length - lastCommand);
@@ -79,7 +80,8 @@ class AppendOnlyFileTest {
 
     Files.writeString(path, "*2\r\n$3\r\nDEL\r\n$1\r\nz\r\n" + complete);
     final List<String> commands = new ArrayList<>();
-    final long validLength = AofReplayer.replay(path, c -> commands.add(text(c)));
+    final long validLength =
+        AofReplayer.replay(path, group -> group.forEach(command -> commands.add(text(command))));
     assertThat(commands).containsExactly("DEL z");
     assertThat(validLength).isEqualTo(Files.size(path) - complete.length());
   }
@@ -157,7 +159,7 @@ class AppendOnlyFileTest {
 
   private List<String> replay() {
     final List<String> commands = new ArrayList<>();
-    AofReplayer.replay(path, command -> commands.add(text(command)));
+    AofReplayer.replay(path, group -> group.forEach(command -> commands.add(text(command))));
     return commands;
   }
 
