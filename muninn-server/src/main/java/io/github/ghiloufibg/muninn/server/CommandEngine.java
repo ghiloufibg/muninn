@@ -11,6 +11,7 @@ import io.github.ghiloufibg.muninn.protocol.command.ListCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SubscriptionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.TransactionCommand;
+import io.github.ghiloufibg.muninn.store.ChangeListener;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Evictor;
 import io.github.ghiloufibg.muninn.store.ExpiryCycle;
@@ -46,6 +47,7 @@ final class CommandEngine {
   private final CommandExecutor executor;
   private final Transactions transactions;
   private final Credentials credentials;
+  private final KeyspaceNotifier notifier;
   private final PubSub pubSub = new PubSub(this::push);
   private final BlockedClients blocked = new BlockedClients();
   private final Queue<Session> resumable = new ArrayDeque<>();
@@ -76,6 +78,7 @@ final class CommandEngine {
     this.evictor = new Evictor(keyspace);
     evictor.setMaxBytes(config.maxMemory());
     evictor.setPolicy(config.evictionPolicy());
+    this.notifier = new KeyspaceNotifier(pubSub, config.notifiedEvents());
     this.startedAt = keyspace.clock().millis();
     final Propagation propagation = new Propagation();
     final ServerCommands serverCommands =
@@ -87,9 +90,21 @@ final class CommandEngine {
             new CommandDispatcher(serverCommands, keyspace, propagation),
             propagation,
             mutationLog,
-            evictor);
+            evictor,
+            notifier);
     this.transactions = new Transactions(keyspace, executor);
-    keyspace.onWrite(blocked::markReady);
+    keyspace.onChange(this::onChange);
+  }
+
+  private void onChange(final int database, final Bytes key, final ChangeListener.Change change) {
+    executor.onChange(database, key, change);
+    switch (change) {
+      case WRITTEN, RENAMED_TO -> blocked.markReady(database, key);
+      default -> {
+        // Only new data can let a blocked client continue.
+      }
+    }
+    notifier.onChange(database, key, change);
   }
 
   void connect(final Session session) {
@@ -386,6 +401,7 @@ final class CommandEngine {
         "maxmemory", value -> evictor.setMaxBytes(ServerConfig.parseMemory(value)));
     registry.allowUpdates(
         "maxmemory-policy", value -> evictor.setPolicy(ServerConfig.parsePolicy(value)));
+    registry.allowUpdates("notify-keyspace-events", notifier::configure);
     registry.allowUpdates("requirepass", credentials::change);
     if (mutationLog instanceof AofManager aof) {
       registry.allowUpdates("appendfsync", value -> aof.setPolicy(ServerConfig.parseFsync(value)));

@@ -15,8 +15,7 @@ public final class Keyspace {
   private final RandomGenerator random;
   private final List<Db> databases;
 
-  private RemovalListener removalListener = (_, _, _) -> {};
-  private WriteListener writeListener = (_, _) -> {};
+  private ChangeListener listener = (_, _, _) -> {};
   private Instant frozenTime;
   private boolean expirySuspended;
   private long usedBytes;
@@ -78,12 +77,8 @@ public final class Keyspace {
     return mutations;
   }
 
-  public void onRemoval(final RemovalListener listener) {
-    removalListener = listener;
-  }
-
-  public void onWrite(final WriteListener listener) {
-    writeListener = listener;
+  public void onChange(final ChangeListener newListener) {
+    listener = newListener;
   }
 
   /**
@@ -98,12 +93,8 @@ public final class Keyspace {
     return expirySuspended;
   }
 
-  void notifyRemoval(final int database, final Bytes key, final RemovalListener.Reason reason) {
-    removalListener.onRemoval(database, key, reason);
-  }
-
-  void notifyWrite(final int database, final Bytes key) {
-    writeListener.onWrite(database, key);
+  void notifyChange(final int database, final Bytes key, final ChangeListener.Change change) {
+    listener.onChange(database, key, change);
   }
 
   void adjustUsedBytes(final long delta) {

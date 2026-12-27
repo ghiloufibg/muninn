@@ -2,8 +2,10 @@ package io.github.ghiloufibg.muninn.store;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnTypeException;
+import io.github.ghiloufibg.muninn.store.ChangeListener.Change;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.BiConsumer;
@@ -69,7 +71,10 @@ public final class Db {
    */
   public void put(final Bytes key, final RedisValue value) {
     if (value.isEmpty()) {
-      remove(key);
+      if (contains(key)) {
+        notifyChange(key, Change.WRITTEN);
+        remove(key);
+      }
       return;
     }
     Slot slot = liveSlot(key);
@@ -88,7 +93,7 @@ public final class Db {
     slot.version = keyspace.nextVersion();
     slot.lastAccess = keyspace.nextAccessTick();
     keyspace.recordMutation();
-    keyspace.notifyWrite(index, key);
+    notifyChange(key, Change.WRITTEN);
   }
 
   public boolean remove(final Bytes key) {
@@ -97,20 +102,34 @@ public final class Db {
     }
     discard(key);
     keyspace.recordMutation();
+    notifyChange(key, Change.REMOVED);
     return true;
   }
 
   /** Moves a value to another key, replacing what is there. The source key must exist. */
   public void rename(final Bytes from, final Bytes to) {
-    final RedisValue value = find(from).orElseThrow();
-    final OptionalLong expiry = expiryOf(from);
+    if (!contains(from)) {
+      throw new NoSuchElementException("the source key does not exist");
+    }
     if (from.equals(to)) {
       return;
     }
-    remove(to);
-    remove(from);
-    put(to, value);
+    if (liveSlot(to) != null) {
+      discard(to);
+    }
+    final OptionalLong expiry = expiryOf(from);
+    clearExpiry(from);
+    final Slot slot = slots.remove(from);
+    final long growth = MemoryEstimates.of(to) - MemoryEstimates.of(from);
+    slot.accountedBytes += growth;
+    keyspace.adjustUsedBytes(growth);
+    slot.version = keyspace.nextVersion();
+    slot.lastAccess = keyspace.nextAccessTick();
+    slots.put(to, slot);
     expiry.ifPresent(at -> setExpiry(to, at));
+    keyspace.recordMutation();
+    notifyChange(from, Change.RENAMED_FROM);
+    notifyChange(to, Change.RENAMED_TO);
   }
 
   /**
@@ -128,6 +147,7 @@ public final class Db {
     setExpiry(key, epochMillis);
     slot.version = keyspace.nextVersion();
     keyspace.recordMutation();
+    notifyChange(key, Change.EXPIRY_SET);
     return true;
   }
 
@@ -139,6 +159,7 @@ public final class Db {
     }
     slot.version = keyspace.nextVersion();
     keyspace.recordMutation();
+    notifyChange(key, Change.EXPIRY_CLEARED);
     return true;
   }
 
@@ -258,7 +279,11 @@ public final class Db {
 
   void evict(final Bytes key) {
     discard(key);
-    keyspace.notifyRemoval(index, key, RemovalListener.Reason.EVICTED);
+    notifyChange(key, Change.EVICTED);
+  }
+
+  private void notifyChange(final Bytes key, final Change change) {
+    keyspace.notifyChange(index, key, change);
   }
 
   private Slot liveSlot(final Bytes key) {
@@ -280,7 +305,7 @@ public final class Db {
 
   private void expire(final Bytes key) {
     discard(key);
-    keyspace.notifyRemoval(index, key, RemovalListener.Reason.EXPIRED);
+    notifyChange(key, Change.EXPIRED);
   }
 
   private void discard(final Bytes key) {

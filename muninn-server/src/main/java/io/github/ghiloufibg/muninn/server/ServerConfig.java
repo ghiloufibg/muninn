@@ -33,6 +33,7 @@ public record ServerConfig(
     long maxPushBytes,
     int maxClients,
     String password,
+    String notifiedEvents,
     Optional<Path> tlsKeystore,
     String tlsKeystorePassword,
     Map<String, String> settings) {
@@ -56,6 +57,7 @@ public record ServerConfig(
           Map.entry("pubsub-output-limit", "32mb"),
           Map.entry("maxclients", "10000"),
           Map.entry("requirepass", ""),
+          Map.entry("notify-keyspace-events", ""),
           Map.entry("tls-keystore", ""),
           Map.entry(TLS_KEYSTORE_PASSWORD, ""),
           Map.entry("appendonly", "no"),
@@ -102,6 +104,7 @@ public record ServerConfig(
         parseMemory(settings.get("pubsub-output-limit")),
         integer(settings, "maxclients", 1, 1_000_000),
         settings.get("requirepass"),
+        settings.get("notify-keyspace-events"),
         Optional.of(settings.get("tls-keystore")).filter(name -> !name.isEmpty()).map(Path::of),
         settings.get(TLS_KEYSTORE_PASSWORD),
         withoutSecrets(settings));

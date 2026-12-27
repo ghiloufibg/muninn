@@ -88,7 +88,12 @@ class ExpiryTest {
   @Test
   void removals_are_reported_once_each() {
     final List<Bytes> removed = new ArrayList<>();
-    keyspace.onRemoval((database, key, reason) -> removed.add(key));
+    keyspace.onChange(
+        (_, key, change) -> {
+          if (change == ChangeListener.Change.EXPIRED) {
+            removed.add(key);
+          }
+        });
     db.put(KEY, RString.of(1));
     db.expireAt(KEY, clock.millis() + 10);
     clock.advance(10);

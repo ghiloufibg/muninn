@@ -118,10 +118,9 @@ final class ListCommands {
             list -> {
               final IndexRange range =
                   IndexRange.resolve(command.start(), command.stop(), list.size());
-              if (range.to() - range.from() < list.size()) {
-                list.trim(range.from(), range.to());
-                db.put(command.key(), list);
-              }
+              list.trim(range.from(), range.to());
+              // Counts as a change even if nothing was cut off, as in Redis.
+              db.put(command.key(), list);
             });
     return Resp.OK;
   }

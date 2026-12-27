@@ -8,9 +8,9 @@ import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.ChangesData;
 import io.github.ghiloufibg.muninn.protocol.command.GrowsMemory;
 import io.github.ghiloufibg.muninn.server.CommandEngine.Request;
+import io.github.ghiloufibg.muninn.store.ChangeListener;
 import io.github.ghiloufibg.muninn.store.Evictor;
 import io.github.ghiloufibg.muninn.store.Keyspace;
-import io.github.ghiloufibg.muninn.store.RemovalListener;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
@@ -30,6 +30,7 @@ final class CommandExecutor {
   private final Propagation propagation;
   private final MutationLog mutationLog;
   private final Evictor evictor;
+  private final KeyspaceNotifier notifier;
 
   private boolean groupingLog;
   private boolean groupStarted;
@@ -41,13 +42,14 @@ final class CommandExecutor {
       final CommandDispatcher dispatcher,
       final Propagation propagation,
       final MutationLog mutationLog,
-      final Evictor evictor) {
+      final Evictor evictor,
+      final KeyspaceNotifier notifier) {
     this.keyspace = keyspace;
     this.dispatcher = dispatcher;
     this.propagation = propagation;
     this.mutationLog = mutationLog;
     this.evictor = evictor;
-    keyspace.onRemoval(this::logRemoval);
+    this.notifier = notifier;
   }
 
   Resp execute(final Session session, final Request request) {
@@ -120,6 +122,7 @@ final class CommandExecutor {
   private Resp executeAdmitted(final Session session, final Request request) {
     final long mutationsBefore = keyspace.mutations();
     final int database = session.database();
+    notifier.nowRunning(request.command());
     try {
       return dispatcher.dispatch(session, request.command());
     } finally {
@@ -131,13 +134,20 @@ final class CommandExecutor {
     }
   }
 
-  private void logRemoval(
-      final int database, final Bytes key, final RemovalListener.Reason reason) {
-    switch (reason) {
-      case EXPIRED -> expiredKeys++;
-      case EVICTED -> evictedKeys++;
+  void onChange(final int database, final Bytes key, final ChangeListener.Change change) {
+    switch (change) {
+      case EXPIRED -> {
+        expiredKeys++;
+        log(database, List.of(DEL, key));
+      }
+      case EVICTED -> {
+        evictedKeys++;
+        log(database, List.of(DEL, key));
+      }
+      default -> {
+        // Logged as the command that made the change.
+      }
     }
-    log(database, List.of(DEL, key));
   }
 
   private void log(final int database, final List<Bytes> command) {
