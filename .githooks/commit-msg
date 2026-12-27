@@ -1,0 +1,28 @@
+#!/bin/sh
+# Rejects messages that mention an AI assistant or break the Conventional Commits rules.
+
+fail() {
+  echo "commit-msg: $1" >&2
+  exit 1
+}
+
+# Drops what git itself discards: comment lines and trailing blank lines.
+message=$(sed -e '/^# ------------------------ >8/,$d' -e '/^#/d' "$1")
+subject=$(printf '%s\n' "$message" | head -n 1)
+line_count=$(printf '%s\n' "$message" | wc -l)
+
+# CLAUDE.md is a tracked file, so naming it is not an assistant mention.
+ai_pattern='claude|anthropic|copilot|chatgpt|openai|gemini|codex|(^|[^[:alnum:]])(gpt|ai|llm)([^[:alnum:]]|$)'
+if printf '%s\n' "$message" | sed 's/CLAUDE\.md//g' | grep -Eiq "$ai_pattern"; then
+  fail "message must not mention an AI assistant"
+fi
+
+case "$subject" in
+  "Merge "*) exit 0 ;;
+esac
+
+types='feat|fix|chore|refactor|docs|test|build|ci|perf|style|revert'
+printf '%s\n' "$subject" | grep -Eq "^($types)(\([a-z0-9-]+\))?!?: [^ ]" ||
+  fail "subject must follow Conventional Commits, e.g. 'feat(store): add skip list'"
+[ "${#subject}" -le 72 ] || fail "subject must be at most 72 characters"
+[ "$line_count" -le 3 ] || fail "message must be at most 3 lines"
