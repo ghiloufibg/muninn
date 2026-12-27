@@ -87,8 +87,12 @@ final class StringCommands {
     if (expiry.isPresent()) {
       final long epochMillis = expiry.getAsLong();
       db.expireAt(command.key(), epochMillis);
-      propagation.replaceWith(
-          "SET", command.key(), command.value(), Bytes.of("PXAT"), Bytes.of(epochMillis));
+      if (db.contains(command.key())) {
+        propagation.replaceWith(
+            "SET", command.key(), command.value(), Bytes.of("PXAT"), Bytes.of(epochMillis));
+      } else {
+        propagation.replaceWith("DEL", command.key());
+      }
     } else if (!command.keepExpiry()) {
       db.persist(command.key());
     }

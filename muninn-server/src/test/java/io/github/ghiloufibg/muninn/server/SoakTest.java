@@ -91,7 +91,7 @@ class SoakTest {
         "off-heap-min-length",
         "4",
         "maxmemory",
-        "100kb",
+        "10kb",
         "maxmemory-policy",
         "allkeys-lru",
         "auto-aof-rewrite-min-size",

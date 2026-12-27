@@ -40,8 +40,9 @@ final class KeyCommands {
       case KeyCommand.Rename rename -> rename(db, rename);
       case KeyCommand.Expire expire -> {
         final long epochMillis = expire.time().toEpochMillis(clock.millis());
-        propagation.replaceWith("PEXPIREAT", expire.key(), Bytes.of(epochMillis));
-        yield Resp.integer(db.expireAt(expire.key(), epochMillis));
+        final boolean existed = db.expireAt(expire.key(), epochMillis);
+        propagation.replaceWithExpiry(db, expire.key(), epochMillis);
+        yield Resp.integer(existed);
       }
       case KeyCommand.TimeToLive ttl -> Resp.integer(timeToLive(db, ttl));
       case KeyCommand.Persist persist -> Resp.integer(db.persist(persist.key()));

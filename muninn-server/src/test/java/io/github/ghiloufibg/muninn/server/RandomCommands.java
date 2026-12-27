@@ -22,7 +22,7 @@ final class RandomCommands {
     final String key = Integer.toString(random.nextInt(KEYS_PER_TYPE));
     final String item = Integer.toString(random.nextInt(300));
     final String command =
-        switch (random.nextInt(24)) {
+        switch (random.nextInt(26)) {
           case 0 -> "SET s" + key + " " + item;
           case 1 -> "SET s" + key + " " + item + " EX 10000";
           case 2 -> "INCRBYFLOAT s" + key + " 0.1";
@@ -40,8 +40,10 @@ final class RandomCommands {
           case 17 -> "SADD t" + key + " m" + item;
           case 18 -> "SPOP t" + key + " 3";
           case 19, 20 -> "ZADD z" + key + " " + item + ".5 m" + item;
+          case 22 -> "EXPIRE " + "slhtz".charAt(random.nextInt(5)) + key + " -1";
+          case 23 -> "SET s" + key + " " + item + " EXAT 1";
           case 21 -> "ZPOPMIN z" + key;
-          case 22 -> "RENAME s" + key + " s" + random.nextInt(KEYS_PER_TYPE);
+          case 24 -> "RENAME s" + key + " s" + random.nextInt(KEYS_PER_TYPE);
           default -> "EXPIRE " + "lhtz".charAt(random.nextInt(4)) + key + " 10000";
         };
     return command.split(" ");

@@ -18,6 +18,14 @@ class CommandEngineTest {
   private final Keyspace keyspace = harness.keyspace();
 
   @Test
+  void removing_a_key_by_an_expiry_in_the_past_is_logged_as_a_removal() {
+    run("RPUSH k old");
+    run("EXPIRE k -1");
+    run("SET s v EXAT 1");
+    assertThat(log).containsExactly("0 RPUSH k old", "0 DEL k", "0 DEL s");
+  }
+
+  @Test
   void only_commands_that_change_data_are_logged() {
     run("SET k v");
     run("GET k");
