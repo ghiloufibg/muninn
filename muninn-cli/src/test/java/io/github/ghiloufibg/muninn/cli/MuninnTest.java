@@ -64,6 +64,27 @@ class MuninnTest {
   }
 
   @Test
+  void the_client_logs_in_with_the_given_password() {
+    try (MuninnServer server =
+        MuninnServer.start(ServerConfig.of("port", "0", "save", "", "requirepass", "secret"))) {
+      final String port = Integer.toString(server.port());
+      assertThat(cli("", "-p", port, "-a", "secret", "DBSIZE")).isZero();
+      assertThatThrownBy(() -> cli("", "-p", port, "-a", "wrong", "DBSIZE"))
+          .hasMessageContaining("WRONGPASS");
+    }
+    assertThat(output.toString(StandardCharsets.UTF_8).lines()).containsExactly("(integer) 0");
+  }
+
+  @Test
+  void bad_connection_options_are_refused() {
+    for (final List<String> options :
+        List.of(List.of("-p"), List.of("-p", "x"), List.of("--nope", "1"))) {
+      assertThatThrownBy(() -> ConnectionOptions.parse(options))
+          .isInstanceOf(MuninnCommandException.class);
+    }
+  }
+
+  @Test
   void command_line_settings_override_the_file(@TempDir final Path directory) throws IOException {
     final Path file = directory.resolve("muninn.conf");
     Files.writeString(file, "# comment\n\nport 7000\nsave 900 1\ndbfilename \"my dump\"\n");

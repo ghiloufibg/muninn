@@ -31,7 +31,7 @@ public final class RespDecoder {
     }
   }
 
-  private final RespLimits limits;
+  private RespLimits limits;
   private final Deque<PartialArray> openArrays = new ArrayDeque<>();
 
   private byte[] buffer = new byte[INITIAL_CAPACITY];
@@ -44,6 +44,11 @@ public final class RespDecoder {
 
   public RespDecoder(final RespLimits limits) {
     this.limits = limits;
+  }
+
+  /** Applies from the next value on, so it must not be called while one is partly read. */
+  void useLimits(final RespLimits newLimits) {
+    limits = newLimits;
   }
 
   public void feed(final byte[] source, final int offset, final int length) {

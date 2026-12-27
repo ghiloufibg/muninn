@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -31,7 +32,12 @@ public record ServerConfig(
     long minimumRewriteSize,
     long maxPushBytes,
     int maxClients,
+    String password,
+    Optional<Path> tlsKeystore,
+    String tlsKeystorePassword,
     Map<String, String> settings) {
+
+  private static final String TLS_KEYSTORE_PASSWORD = "tls-keystore-password";
 
   private static final Map<String, String> DEFAULTS =
       Map.ofEntries(
@@ -49,6 +55,9 @@ public record ServerConfig(
           Map.entry("save", "3600 1 300 100 60 10000"),
           Map.entry("pubsub-output-limit", "32mb"),
           Map.entry("maxclients", "10000"),
+          Map.entry("requirepass", ""),
+          Map.entry("tls-keystore", ""),
+          Map.entry(TLS_KEYSTORE_PASSWORD, ""),
           Map.entry("appendonly", "no"),
           Map.entry("appendfilename", "appendonly.aof"),
           Map.entry("appendfsync", "everysec"),
@@ -92,7 +101,17 @@ public record ServerConfig(
         parseMemory(settings.get("auto-aof-rewrite-min-size")),
         parseMemory(settings.get("pubsub-output-limit")),
         integer(settings, "maxclients", 1, 1_000_000),
-        Map.copyOf(settings));
+        settings.get("requirepass"),
+        Optional.of(settings.get("tls-keystore")).filter(name -> !name.isEmpty()).map(Path::of),
+        settings.get(TLS_KEYSTORE_PASSWORD),
+        withoutSecrets(settings));
+  }
+
+  /** Clients can read these. The password they log in with is no secret to them. */
+  private static Map<String, String> withoutSecrets(final Map<String, String> settings) {
+    final Map<String, String> visible = new HashMap<>(settings);
+    visible.remove(TLS_KEYSTORE_PASSWORD);
+    return Map.copyOf(visible);
   }
 
   private static Path fileIn(final Map<String, String> settings, final String nameSetting) {

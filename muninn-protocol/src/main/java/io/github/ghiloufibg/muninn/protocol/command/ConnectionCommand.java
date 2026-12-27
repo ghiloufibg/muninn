@@ -11,5 +11,8 @@ public sealed interface ConnectionCommand extends Command {
 
   record Select(int database) implements ConnectionCommand {}
 
+  record Authenticate(Optional<Bytes> username, Bytes password)
+      implements ConnectionCommand, NotInTransactions {}
+
   record Quit() implements ConnectionCommand {}
 }

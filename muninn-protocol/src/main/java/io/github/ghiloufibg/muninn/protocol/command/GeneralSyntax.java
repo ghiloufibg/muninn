@@ -6,6 +6,7 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 /** Syntax of the connection, server and generic key commands. */
 final class GeneralSyntax {
@@ -66,6 +67,14 @@ final class GeneralSyntax {
   private static void defineConnection(final CommandTable table) {
     table.define("PING", 0, 1, args -> new ConnectionCommand.Ping(args.stream().findFirst()));
     table.define("ECHO", 1, args -> new ConnectionCommand.Echo(args.get(0)));
+    table.define(
+        "AUTH",
+        1,
+        2,
+        args ->
+            new ConnectionCommand.Authenticate(
+                args.size() == 1 ? Optional.empty() : Optional.of(args.getFirst()),
+                args.getLast()));
     table.define("QUIT", 0, UNLIMITED, _ -> new ConnectionCommand.Quit());
     table.define(
         "SELECT",

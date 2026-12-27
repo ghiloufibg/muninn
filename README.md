@@ -26,8 +26,31 @@ java -jar muninn-cli/target/muninn.jar cli          # interactive
 ```
 
 Settings can also come from a file with one `name value` per line, passed as the first argument to
-`server`. `CONFIG GET *` lists all of them. Muninn has no authentication or TLS, so it listens on
-`127.0.0.1` unless `--bind` says otherwise.
+`server`. `CONFIG GET *` lists them.
+
+### Accepting remote clients
+
+Muninn listens on `127.0.0.1` unless `bind` says otherwise. Before changing that, set a password and
+turn on encryption in the settings file, as passwords given on the command line show up in process
+listings:
+
+```
+bind 0.0.0.0
+requirepass "a long random password"
+tls-keystore /etc/muninn/server.p12
+tls-keystore-password "keystore password"
+```
+
+The keystore is a PKCS#12 file with the server's certificate and key. OpenSSL creates one from PEM
+files, and clients then connect with `--tls`, or with `--cacert` for a private authority:
+
+```sh
+openssl pkcs12 -export -in server.crt -inkey server.key -out server.p12
+MUNINN_PASSWORD=... java -jar muninn-cli/target/muninn.jar cli -h db.example.com --cacert ca.crt
+```
+
+There is one password and no per-user permissions, and failed logins are not slowed down, so use a
+password that cannot be guessed.
 
 ## Commands
 
@@ -41,7 +64,7 @@ Settings can also come from a file with one `name value` per line, passed as the
 | Keys | `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `KEYS`, `SCAN`, `RANDOMKEY`, `RENAME`, `RENAMENX`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `TTL`, `PTTL`, `PERSIST`, `OBJECT` |
 | Transactions | `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` |
 | Pub/sub | `SUBSCRIBE`, `PSUBSCRIBE`, `UNSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBLISH` |
-| Server | `PING`, `ECHO`, `QUIT`, `SELECT`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `INFO`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `SHUTDOWN`, `LASTSAVE`, `CONFIG`, `COMMAND` |
+| Server | `AUTH`, `PING`, `ECHO`, `QUIT`, `SELECT`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `INFO`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `SHUTDOWN`, `LASTSAVE`, `CONFIG`, `COMMAND` |
 
 ## Concurrency model
 
@@ -98,7 +121,8 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
 
 ### Differences from Redis
 
-- RESP2 only, and no Lua, streams, clustering, replication or authentication.
+- RESP2 only, and no Lua, streams, clustering, replication or per-user access rules.
+- One port serves either encrypted or plain connections, not both.
 - Snapshot files use their own format and cannot be exchanged with Redis.
 - `INCRBYFLOAT` is exact, and doubles print in their shortest form.
 - `SUBSCRIBE` is refused inside `MULTI`.
@@ -114,21 +138,29 @@ so small differences mean little. Requests per second in thousands, and 99th per
 
 | Command | Muninn | p99 | Redis | p99 | Muninn, 16 pipelined | p99 | Redis, 16 pipelined | p99 |
 |---|---|---|---|---|---|---|---|---|
-| `SET` | 141 | 0.5 | 182 | 0.2 | 1,000 | 2.2 | 887 | 1.6 |
-| `GET` | 135 | 0.4 | 180 | 0.2 | 1,008 | 2.9 | 966 | 1.0 |
-| `INCR` | 138 | 0.4 | 177 | 0.3 | 1,136 | 0.9 | 1,156 | 0.8 |
-| `LPUSH` | 138 | 0.4 | 160 | 0.2 | 1,028 | 1.3 | 1,600 | 0.6 |
-| `RPOP` | 132 | 0.4 | 154 | 0.2 | 1,449 | 1.3 | 1,575 | 0.6 |
-| `HSET` | 139 | 0.4 | 180 | 0.2 | 1,075 | 1.2 | 1,010 | 1.2 |
-| `ZADD` | 133 | 0.7 | 197 | 0.3 | 210 | 5.4 | 443 | 2.1 |
-| `LRANGE_100` | 82 | 0.5 | 103 | 0.3 | 166 | 5.2 | 151 | 3.9 |
+| `SET` | 136 | 0.5 | 180 | 0.2 | 978 | 2.3 | 805 | 1.7 |
+| `GET` | 135 | 0.4 | 175 | 0.2 | 985 | 1.1 | 895 | 1.1 |
+| `INCR` | 140 | 0.4 | 167 | 0.3 | 983 | 1.0 | 1,061 | 0.9 |
+| `LPUSH` | 142 | 0.4 | 136 | 0.4 | 998 | 1.7 | 1,581 | 0.6 |
+| `RPOP` | 134 | 0.4 | 154 | 0.2 | 1,223 | 1.4 | 1,569 | 0.6 |
+| `HSET` | 142 | 0.4 | 184 | 0.2 | 911 | 1.3 | 864 | 1.4 |
+| `ZADD` | 133 | 0.6 | 177 | 0.4 | 298 | 4.0 | 393 | 2.5 |
+| `LRANGE_100` | 79 | 0.6 | 107 | 0.4 | 165 | 8.7 | 150 | 4.6 |
 
 - Without pipelining, both spend most of their time in the kernel. Muninn hands every request from
-  one thread to another and back, which costs it up to a third of the throughput.
-- With pipelining, simple commands are on par or faster, as parsing and encoding run in parallel.
-  Redis stays clearly ahead for `LPUSH`, and is twice as fast at `ZADD`.
-- Tail latency is where Redis wins consistently. Its slowest request took under 8 ms in every test,
-  while Muninn reached 39 ms, most likely because of garbage collection.
+  one thread to another and back, which costs it up to a quarter of the throughput.
+- With pipelining, simple commands are on par, as parsing and encoding run in parallel. Redis stays
+  clearly ahead for `LPUSH`, `RPOP` and `ZADD`.
+- The slowest requests wait for the garbage collector. ZGC works while the server runs, which
+  shortens those waits at the cost of throughput. To use it, start Muninn with
+  `java -XX:+UseZGC -jar muninn.jar server`.
+
+| Average and worst over all commands above | Muninn, G1 (default) | Muninn, ZGC | Redis |
+|---|---|---|---|
+| Thousand requests per second | 130 | 130 | 160 |
+| Slowest request, ms | 20 | 8 | 2 |
+| Thousand requests per second, 16 pipelined | 818 | 685 | 915 |
+| Slowest request, 16 pipelined, ms | 23 | 14 | 9 |
 
 ### Memory per encoding
 

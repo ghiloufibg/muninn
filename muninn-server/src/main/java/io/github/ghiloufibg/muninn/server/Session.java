@@ -20,6 +20,7 @@ final class Session {
       Map.of(Kind.CHANNEL, new LinkedHashSet<>(), Kind.PATTERN, new LinkedHashSet<>());
   private final Queue<Runnable> deferredRequests = new ArrayDeque<>();
   private Transaction transaction;
+  private boolean authenticated;
   private boolean closing;
   private int database;
 
@@ -37,6 +38,14 @@ final class Session {
 
   void selectDatabase(final int index) {
     database = index;
+  }
+
+  boolean isAuthenticated() {
+    return authenticated;
+  }
+
+  void markAuthenticated() {
+    authenticated = true;
   }
 
   boolean isInTransaction() {

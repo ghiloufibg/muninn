@@ -76,6 +76,8 @@ final class CommandDispatcher {
         session.selectDatabase(select.database());
         yield Resp.OK;
       }
+      case ConnectionCommand.Authenticate _ ->
+          throw new IllegalArgumentException("the engine handles session state");
       case ConnectionCommand.Quit _ -> Resp.OK;
     };
   }

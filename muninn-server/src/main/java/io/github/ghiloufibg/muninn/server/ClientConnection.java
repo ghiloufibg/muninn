@@ -11,13 +11,16 @@ import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.Socket;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +32,7 @@ import org.slf4j.LoggerFactory;
 final class ClientConnection implements ReplyChannel {
 
   private static final Logger LOG = LoggerFactory.getLogger(ClientConnection.class);
+  private static final Duration ANSWER_TIMEOUT = Duration.ofSeconds(30);
   private static final int READ_BUFFER = 16 * 1024;
   private static final int WRITE_BATCH = 64 * 1024;
   private static final long PUSH_OVERHEAD = 16;
@@ -42,9 +46,10 @@ final class ClientConnection implements ReplyChannel {
     record Close() implements Outgoing {}
   }
 
-  private final Socket socket;
+  private final Transport transport;
   private final CommandParser parser;
   private final long maxPushBytes;
+  private final RespLimits limits;
   private final RequestDecoder decoder;
   private final ExecutionLoop loop;
   private final CommandEngine engine;
@@ -55,17 +60,19 @@ final class ClientConnection implements ReplyChannel {
   private volatile boolean writerDone;
   private Thread writer;
   private boolean overflowed;
+  private boolean authenticating;
 
   ClientConnection(
-      final Socket socket,
+      final Transport transport,
       final CommandParser parser,
       final RespLimits limits,
       final long maxPushBytes,
       final ExecutionLoop loop,
       final CommandEngine engine) {
-    this.socket = socket;
+    this.transport = transport;
     this.parser = parser;
     this.maxPushBytes = maxPushBytes;
+    this.limits = limits;
     this.decoder = new RequestDecoder(limits);
     this.loop = loop;
     this.engine = engine;
@@ -118,7 +125,12 @@ final class ClientConnection implements ReplyChannel {
 
   private void readRequests() {
     try {
-      final InputStream input = socket.getInputStream();
+      transport.prepare();
+      if (!isAuthenticated()) {
+        decoder.useLimits(RespLimits.UNAUTHENTICATED);
+        authenticating = true;
+      }
+      final InputStream input = transport.input();
       final byte[] buffer = new byte[READ_BUFFER];
       int count = input.read(buffer);
       while (count >= 0 && !writerDone) {
@@ -143,7 +155,24 @@ final class ClientConnection implements ReplyChannel {
       // Waiting here stops reading from clients that send faster than they collect replies.
       requestSlots.acquire();
       submit(request.get());
+      // Requests after a login are read only once it is known to have worked.
+      if (authenticating && isAuthenticated()) {
+        decoder.useLimits(limits);
+        authenticating = false;
+      }
       request = decoder.next();
+    }
+  }
+
+  /** Asks the execution thread, after it has handled everything submitted before. */
+  private boolean isAuthenticated() throws InterruptedException {
+    final CompletableFuture<Boolean> answer = new CompletableFuture<>();
+    loop.submit(() -> answer.complete(session.isAuthenticated()));
+    try {
+      return answer.get(ANSWER_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (final ExecutionException | TimeoutException _) {
+      // The server is stopping, and will close this connection.
+      return false;
     }
   }
 
@@ -185,7 +214,7 @@ final class ClientConnection implements ReplyChannel {
 
   private void closeNow() {
     try {
-      socket.close();
+      transport.abort();
     } catch (final IOException failure) {
       LOG.debug("Client close failed: {}", failure.getMessage());
     }
@@ -201,8 +230,8 @@ final class ClientConnection implements ReplyChannel {
   }
 
   private void writeReplies() {
-    try (socket) {
-      final OutputStream output = socket.getOutputStream();
+    try (transport) {
+      final OutputStream output = transport.output();
       final RespEncoder encoder = new RespEncoder();
       Outgoing next = outgoing.take();
       while (!(next instanceof Outgoing.Close)) {

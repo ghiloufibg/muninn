@@ -15,9 +15,11 @@ public final class Muninn {
       """
       Usage:
         muninn server [config-file] [--setting value]...
-        muninn cli [-h host] [-p port] [command [argument]...]
+        muninn cli [-h host] [-p port] [-a password] [--tls] [--cacert file]
+                   [command [argument]...]
 
       Without a command, the client reads commands from standard input.
+      The password can also come from the environment variable MUNINN_PASSWORD.
       """;
 
   private Muninn() {}

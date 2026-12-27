@@ -12,7 +12,6 @@ import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -32,26 +31,14 @@ final class Repl {
   }
 
   static int run(final List<String> arguments, final InputStream input, final PrintStream out) {
-    String host = "127.0.0.1";
-    int port = 6379;
-    int next = 0;
-    while (next + 1 < arguments.size() && Set.of("-h", "-p").contains(arguments.get(next))) {
-      if (arguments.get(next).equals("-h")) {
-        host = arguments.get(next + 1);
-      } else {
-        port = parsePort(arguments.get(next + 1));
-      }
-      next += 2;
-    }
-    // No timeout, because blocking commands and subscriptions may wait forever.
-    try (MuninnClient client = MuninnClient.connect(host, port, Duration.ZERO)) {
+    final ConnectionOptions options = ConnectionOptions.parse(arguments);
+    try (MuninnClient client = options.connect()) {
       final Repl repl = new Repl(client, out);
-      if (next < arguments.size()) {
-        final List<Bytes> command =
-            arguments.subList(next, arguments.size()).stream().map(Bytes::of).toList();
+      if (!options.command().isEmpty()) {
+        final List<Bytes> command = options.command().stream().map(Bytes::of).toList();
         return repl.execute(command) ? 0 : 1;
       }
-      repl.readCommands(input, isInteractive() ? host + ":" + port + "> " : "");
+      repl.readCommands(input, isInteractive() ? options.host() + ":" + options.port() + "> " : "");
       return 0;
     }
   }
@@ -119,13 +106,5 @@ final class Repl {
   private static boolean isInteractive() {
     final Console console = System.console();
     return console != null && console.isTerminal();
-  }
-
-  private static int parsePort(final String text) {
-    try {
-      return Integer.parseInt(text);
-    } catch (final NumberFormatException _) {
-      throw new MuninnCommandException("invalid port '" + text + "'");
-    }
   }
 }

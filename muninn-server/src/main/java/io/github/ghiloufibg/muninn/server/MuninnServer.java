@@ -12,11 +12,13 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.InstantSource;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.random.RandomGenerator;
+import javax.net.ssl.SSLContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -30,6 +32,7 @@ public final class MuninnServer implements AutoCloseable {
 
   private final ServerConfig config;
   private final RespLimits limits;
+  private final Optional<SSLContext> tls;
   private final CommandParser parser = new CommandParser();
   private final CommandEngine engine;
   private final ExecutionLoop loop = new ExecutionLoop();
@@ -41,6 +44,7 @@ public final class MuninnServer implements AutoCloseable {
 
   private MuninnServer(final ServerConfig config, final InstantSource clock) throws IOException {
     this.config = config;
+    this.tls = Tls.load(config);
     this.limits = RespLimits.withMaxBulk(config.maxBulkBytes());
     final Keyspace keyspace =
         new Keyspace(
@@ -134,6 +138,9 @@ public final class MuninnServer implements AutoCloseable {
     serverSocket.bind(new InetSocketAddress(config.bind(), config.port()), BACKLOG);
     loop.start(engine, this::stopAccepting);
     Thread.ofVirtual().name("muninn-acceptor").start(this::acceptClients);
+    if (config.password().isEmpty() && !serverSocket.getInetAddress().isLoopbackAddress()) {
+      LOG.warn("Anyone who can reach this address has full access, as 'requirepass' is not set");
+    }
     LOG.info("Listening on {}:{}", config.bind(), port());
   }
 
@@ -152,13 +159,17 @@ public final class MuninnServer implements AutoCloseable {
   private void accept(final Socket socket) throws IOException {
     if (connections.size() >= config.maxClients()) {
       try (socket) {
-        socket.getOutputStream().write(TOO_MANY_CLIENTS);
+        if (tls.isEmpty()) {
+          socket.getOutputStream().write(TOO_MANY_CLIENTS);
+        }
       }
       return;
     }
     socket.setTcpNoDelay(true);
+    final Transport transport =
+        tls.isPresent() ? Transport.encrypted(socket, tls.get()) : Transport.plain(socket);
     final ClientConnection connection =
-        new ClientConnection(socket, parser, limits, config.maxPushBytes(), loop, engine);
+        new ClientConnection(transport, parser, limits, config.maxPushBytes(), loop, engine);
     connections.add(connection);
     connection.start(() -> connections.remove(connection));
     if (serverSocket.isClosed()) {

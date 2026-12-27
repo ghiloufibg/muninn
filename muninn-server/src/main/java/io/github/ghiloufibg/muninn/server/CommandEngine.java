@@ -44,6 +44,7 @@ final class CommandEngine {
   private final Keyspace keyspace;
   private final CommandExecutor executor;
   private final Transactions transactions;
+  private final Credentials credentials;
   private final PubSub pubSub = new PubSub(this::push);
   private final BlockedClients blocked = new BlockedClients();
   private final Queue<Session> resumable = new ArrayDeque<>();
@@ -66,6 +67,7 @@ final class CommandEngine {
       final MutationLog mutationLog,
       final LongSupplier nanoTime) {
     this.nanoTime = nanoTime;
+    this.credentials = new Credentials(config.password());
     this.snapshots = snapshots;
     this.keyspace = keyspace;
     this.mutationLog = mutationLog;
@@ -91,6 +93,9 @@ final class CommandEngine {
 
   void connect(final Session session) {
     sessions.add(session);
+    if (!credentials.areRequired()) {
+      session.markAuthenticated();
+    }
   }
 
   void disconnect(final Session session) {
@@ -262,7 +267,13 @@ final class CommandEngine {
 
   private void process(final Session session, final Request request) {
     processedCommands++;
-    if (session.subscriptionCount() > 0 && !isAllowedWhileSubscribed(request.command())) {
+    if (request.command() instanceof ConnectionCommand.Authenticate attempt
+        && !session.isInTransaction()) {
+      reply(session, CommandExecutor.orError(() -> authenticate(session, attempt)));
+    } else if (!session.isAuthenticated()
+        && !(request.command() instanceof ConnectionCommand.Quit)) {
+      reply(session, Resp.error("NOAUTH", "Authentication required."));
+    } else if (session.subscriptionCount() > 0 && !isAllowedWhileSubscribed(request.command())) {
       reply(session, Resp.error("ERR", refusalWhileSubscribed(request)));
     } else if (request.command() instanceof SubscriptionCommand command
         && !session.isInTransaction()) {
@@ -286,6 +297,12 @@ final class CommandEngine {
     if (request.command() instanceof ConnectionCommand.Quit) {
       disconnect(session);
     }
+  }
+
+  private Resp authenticate(final Session session, final ConnectionCommand.Authenticate attempt) {
+    credentials.verify(attempt);
+    session.markAuthenticated();
+    return Resp.OK;
   }
 
   private static boolean isAllowedWhileSubscribed(final Command command) {
@@ -328,6 +345,7 @@ final class CommandEngine {
         "maxmemory", value -> evictor.setMaxBytes(ServerConfig.parseMemory(value)));
     registry.allowUpdates(
         "maxmemory-policy", value -> evictor.setPolicy(ServerConfig.parsePolicy(value)));
+    registry.allowUpdates("requirepass", credentials::change);
     if (mutationLog instanceof AofManager aof) {
       registry.allowUpdates("appendfsync", value -> aof.setPolicy(ServerConfig.parseFsync(value)));
     }

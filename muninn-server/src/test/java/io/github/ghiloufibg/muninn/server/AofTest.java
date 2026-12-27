@@ -255,6 +255,7 @@ class AofTest {
               @Override
               public void closeAfterReplies() {}
             });
+    engine.connect(session);
     engine.handle(
         session, new CommandEngine.Request(new CommandParser().parse(arguments), arguments));
     engine.endBatch();

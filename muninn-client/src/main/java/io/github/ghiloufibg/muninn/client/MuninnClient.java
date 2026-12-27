@@ -14,6 +14,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
 
 /** Minimal blocking client. Not thread-safe. */
 public final class MuninnClient implements AutoCloseable {
@@ -38,6 +41,24 @@ public final class MuninnClient implements AutoCloseable {
       return new MuninnClient(socket);
     } catch (final IOException failure) {
       closeQuietly(socket);
+      throw new UncheckedIOException(failure);
+    }
+  }
+
+  /** Connects over TLS, and refuses servers whose certificate is not valid for the host. */
+  public static MuninnClient connectSecurely(
+      final String host, final int port, final Duration timeout, final SSLContext context) {
+    final MuninnClient plain = connect(host, port, timeout);
+    try {
+      final SSLSocket encrypted =
+          (SSLSocket) context.getSocketFactory().createSocket(plain.socket, host, port, true);
+      final SSLParameters parameters = encrypted.getSSLParameters();
+      parameters.setEndpointIdentificationAlgorithm("HTTPS");
+      encrypted.setSSLParameters(parameters);
+      encrypted.startHandshake();
+      return new MuninnClient(encrypted);
+    } catch (final IOException failure) {
+      plain.close();
       throw new UncheckedIOException(failure);
     }
   }

@@ -13,15 +13,22 @@ public final class RequestDecoder {
   private final RespDecoder decoder;
 
   public RequestDecoder(final RespLimits limits) {
-    // Requests are flat, so nesting is refused as soon as it appears.
-    this.decoder =
-        new RespDecoder(
-            new RespLimits(
-                limits.maxLineBytes(),
-                limits.maxBulkBytes(),
-                limits.maxArrayElements(),
-                1,
-                limits.maxFrameBytes()));
+    this.decoder = new RespDecoder(flat(limits));
+  }
+
+  /** Must be called between requests. */
+  public void useLimits(final RespLimits limits) {
+    decoder.useLimits(flat(limits));
+  }
+
+  // Requests are flat, so nesting is refused as soon as it appears.
+  private static RespLimits flat(final RespLimits limits) {
+    return new RespLimits(
+        limits.maxLineBytes(),
+        limits.maxBulkBytes(),
+        limits.maxArrayElements(),
+        1,
+        limits.maxFrameBytes());
   }
 
   public void feed(final byte[] source, final int offset, final int length) {
