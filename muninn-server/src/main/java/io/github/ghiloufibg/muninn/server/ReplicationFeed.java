@@ -93,7 +93,8 @@ final class ReplicationFeed {
   }
 
   boolean isReplica(final Session session) {
-    return replicas.containsKey(session);
+    // Asked for every request, and most servers have no replicas.
+    return !replicas.isEmpty() && replicas.containsKey(session);
   }
 
   /** Turns a client into a replica, sending it either what it missed or everything. */

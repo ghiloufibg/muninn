@@ -5,7 +5,7 @@ high-throughput single-process database works. It is not a drop-in Redis replace
 
 ## Status
 
-Version 1.0. Every numbered milestone in the roadmap is implemented and tested.
+Version 1.1. Every numbered milestone in the roadmap is implemented and tested.
 
 ## Getting started
 
@@ -17,7 +17,7 @@ mvn verify                            # format check, Checkstyle, build, tests
 mvn fmt:format                        # apply Google Java Format
 ```
 
-The build produces a single runnable jar. Any RESP2 client works too, including `redis-cli`.
+The build produces a single runnable jar. Any RESP2 or RESP3 client works too, including `redis-cli`.
 
 ```sh
 java -jar muninn-cli/target/muninn.jar server --port 6379 --appendonly yes
@@ -52,6 +52,31 @@ MUNINN_PASSWORD=... java -jar muninn-cli/target/muninn.jar cli -h db.example.com
 There is one password and no per-user permissions, and failed logins are not slowed down, so use a
 password that cannot be guessed.
 
+### Adding a replica
+
+A replica copies all data from a primary and then follows every change. It serves reads and refuses
+writes. Start one with these settings, or turn a running server into one with `REPLICAOF host port`:
+
+```
+replicaof db.example.com 6379
+masterauth "the primary's password"
+tls-replication yes
+tls-ca-cert-file /etc/muninn/ca.crt
+```
+
+If the primary fails, `REPLICAOF NO ONE` makes a replica accept writes. Nothing does this
+automatically. Replication is asynchronous, so writes acknowledged just before the failure can be
+missing. After a short interruption a replica only fetches what it missed, as long as that still fits
+in the primary's `repl-backlog-size`.
+
+### Notifications and off-heap storage
+
+`notify-keyspace-events` publishes changes to keys, with the same letters and events as Redis:
+`KEA` turns on everything.
+
+`off-heap-min-length 1024` keeps strings of 1,024 bytes or more outside the Java heap. This suits
+large values that are written more often than read, as measured below.
+
 ## Commands
 
 | Group | Commands |
@@ -64,7 +89,8 @@ password that cannot be guessed.
 | Keys | `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `KEYS`, `SCAN`, `RANDOMKEY`, `RENAME`, `RENAMENX`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `TTL`, `PTTL`, `PERSIST`, `OBJECT` |
 | Transactions | `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` |
 | Pub/sub | `SUBSCRIBE`, `PSUBSCRIBE`, `UNSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBLISH` |
-| Server | `AUTH`, `PING`, `ECHO`, `QUIT`, `SELECT`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `INFO`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `SHUTDOWN`, `LASTSAVE`, `CONFIG`, `COMMAND` |
+| Replication | `REPLICAOF` |
+| Server | `AUTH`, `HELLO`, `CLIENT`, `PING`, `ECHO`, `QUIT`, `SELECT`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `INFO`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `SHUTDOWN`, `LASTSAVE`, `CONFIG`, `COMMAND` |
 
 ## Concurrency model
 
@@ -104,7 +130,10 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
 | **M9** (done) | Transactions |
 | **M10** (done) | Pub/sub and blocking commands |
 | **M11** (done) | Hardening, benchmarks and v1.0 |
-| Later | RESP3, keyspace notifications, replication, off-heap storage |
+| **M12** (done) | RESP3 |
+| **M13** (done) | Keyspace notifications |
+| **M14** (done) | Replication |
+| **M15** (done) | Off-heap storage |
 
 ## Design decisions
 
@@ -114,6 +143,11 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
   one go, and only then answered. This is what makes `appendfsync always` affordable.
 - **Logs hold effects, not requests.** Relative expiries become absolute, `SPOP` becomes `SREM`, and
   expired or evicted keys become `DEL`, so replaying gives the same state at any later time.
+- **Replicas receive that same log.** They repeat it on their own execution thread and never expire
+  keys themselves. They hide expired ones and wait for the primary's `DEL`, so the copies cannot
+  disagree about when a key went away.
+- **Off-heap memory is freed explicitly.** A value read after it was freed raises an error instead of
+  returning another value's bytes.
 - **Sizes are estimated.** The JVM does not expose the memory of an object graph, so `maxmemory`
   works on a running estimate, checked against real measurements below.
 - **A failing disk is never hidden.** Under `always` the server stops rather than acknowledge a
@@ -121,7 +155,11 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
 
 ### Differences from Redis
 
-- RESP2 only, and no Lua, streams, clustering, replication or per-user access rules.
+- No Lua, streams, clustering, automatic failover or per-user access rules.
+- Replication uses its own protocol, so Redis and Muninn cannot replicate each other. A restarted
+  replica always copies everything again.
+- Of `CLIENT`, only `ID`, `GETNAME` and `SETNAME` exist. Notifications cover neither missed nor new
+  keys (`m` and `n`).
 - One port serves either encrypted or plain connections, not both.
 - Snapshot files use their own format and cannot be exchanged with Redis.
 - `INCRBYFLOAT` is exact, and doubles print in their shortest form.
@@ -131,6 +169,8 @@ queue that a later write wakes up. A subscriber that falls too far behind is dis
 ## Measurements
 
 ### Throughput compared with Redis
+
+Measured with version 1.0. Version 1.1 came out about 5% lower in a quick comparison.
 
 `redis-benchmark` with 50 clients and 100-byte values, against a warmed-up Muninn and Redis 7.0.15,
 both without persistence. Client and server share four virtual CPUs and each figure is a single run,
@@ -161,6 +201,20 @@ so small differences mean little. Requests per second in thousands, and 99th per
 | Slowest request, ms | 20 | 8 | 2 |
 | Thousand requests per second, 16 pipelined | 818 | 685 | 915 |
 | Slowest request, 16 pipelined, ms | 23 | 14 | 9 |
+
+### Off-heap storage
+
+`redis-benchmark` with 2 KB values, 100,000 keys and 16 pipelined requests. Averages of two runs,
+which differed by up to 11%.
+
+| | On the heap | Off-heap |
+|---|---|---|
+| `SET`, thousand per second | 557 | 574 |
+| `SET`, 99th percentile, ms | 15.3 | 6.6 |
+| `GET`, thousand per second | 802 | 570 |
+
+Writes get steadier because the garbage collector has less to move. Reads get slower because each one
+copies the value back. In a separate run with 300,000 keys, the process took 1.8 GB instead of 2.5 GB.
 
 ### Memory per encoding
 

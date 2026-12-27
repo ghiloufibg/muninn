@@ -40,6 +40,7 @@ final class ReplicaLink implements Replication.PrimaryLink {
   private static final Logger LOG = LoggerFactory.getLogger(ReplicaLink.class);
   private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
   private static final Duration RETRY_DELAY = Duration.ofSeconds(1);
+  private static final Duration RECONNECT_DELAY = Duration.ofMillis(20);
   private static final Duration ACKNOWLEDGE_INTERVAL = Duration.ofSeconds(1);
   private static final int READ_BUFFER = 64 * 1024;
   private static final int MAX_LINE = 1024;
@@ -100,15 +101,17 @@ final class ReplicaLink implements Replication.PrimaryLink {
   private void run() {
     try {
       while (!closed) {
-        connectAndFollow();
-        Thread.sleep(RETRY_DELAY);
+        final boolean wasUp = connectAndFollow();
+        // The sooner a working link is back, the likelier the backlog still covers the gap.
+        Thread.sleep(wasUp ? RECONNECT_DELAY : RETRY_DELAY);
       }
     } catch (final InterruptedException _) {
       Thread.currentThread().interrupt();
     }
   }
 
-  private void connectAndFollow() throws InterruptedException {
+  /** Returns whether the replica was in sync before the link broke. */
+  private boolean connectAndFollow() throws InterruptedException {
     try {
       follow();
     } catch (final IOException failure) {
@@ -119,10 +122,11 @@ final class ReplicaLink implements Replication.PrimaryLink {
       // Whatever went wrong, only a full copy is certain to put it right.
       historyId = NO_HISTORY;
       report(failure);
-    } finally {
-      up = false;
-      closeSocket();
     }
+    closeSocket();
+    final boolean wasUp = up;
+    up = false;
+    return wasUp;
   }
 
   private void follow() throws IOException, InterruptedException {
