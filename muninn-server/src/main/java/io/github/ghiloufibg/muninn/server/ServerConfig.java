@@ -29,6 +29,7 @@ public record ServerConfig(
     Path appendOnlyPath,
     FsyncPolicy fsyncPolicy,
     long minimumRewriteSize,
+    long maxPushBytes,
     Map<String, String> settings) {
 
   private static final Map<String, String> DEFAULTS =
@@ -45,6 +46,7 @@ public record ServerConfig(
           Map.entry("dir", "."),
           Map.entry("dbfilename", "dump.muninn"),
           Map.entry("save", "3600 1 300 100 60 10000"),
+          Map.entry("pubsub-output-limit", "32mb"),
           Map.entry("appendonly", "no"),
           Map.entry("appendfilename", "appendonly.aof"),
           Map.entry("appendfsync", "everysec"),
@@ -86,6 +88,7 @@ public record ServerConfig(
         fileIn(settings, "appendfilename"),
         parseFsync(settings.get("appendfsync")),
         parseMemory(settings.get("auto-aof-rewrite-min-size")),
+        parseMemory(settings.get("pubsub-output-limit")),
         Map.copyOf(settings));
   }
 

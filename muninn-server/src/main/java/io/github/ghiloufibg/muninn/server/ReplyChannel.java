@@ -8,6 +8,9 @@ interface ReplyChannel {
   /** Sends the final reply to one request. */
   void reply(Resp reply);
 
+  /** Sends a message that is not the final reply to a request, such as a published one. */
+  void push(Resp message);
+
   /** Closes the connection once everything sent before has been written. */
   void closeAfterReplies();
 }

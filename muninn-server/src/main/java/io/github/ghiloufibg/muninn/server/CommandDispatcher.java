@@ -11,6 +11,7 @@ import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SetCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SortedSetCommand;
 import io.github.ghiloufibg.muninn.protocol.command.StringCommand;
+import io.github.ghiloufibg.muninn.protocol.command.SubscriptionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.TransactionCommand;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Keyspace;
@@ -33,7 +34,7 @@ final class CommandDispatcher {
     this.server = server;
     this.keys = new KeyCommands(keyspace.clock(), propagation);
     this.strings = new StringCommands(keyspace.clock(), propagation);
-    this.lists = new ListCommands(keyspace.encodingLimits());
+    this.lists = new ListCommands(keyspace.encodingLimits(), propagation);
     this.hashes = new HashCommands(keyspace.encodingLimits());
     this.sets = new SetCommands(keyspace, propagation);
     this.sortedSets = new SortedSetCommands(keyspace);
@@ -42,7 +43,7 @@ final class CommandDispatcher {
   /** Logs hold only commands that change data, and none of those need a live server. */
   static CommandDispatcher forReplay(final Keyspace keyspace) {
     return new CommandDispatcher(
-        new ServerCommands(keyspace, new ServerInfo(), null, null, null),
+        new ServerCommands(keyspace, new ServerInfo(), null, null, null, null),
         keyspace,
         new Propagation());
   }
@@ -52,8 +53,8 @@ final class CommandDispatcher {
     return switch (command) {
       case ConnectionCommand connection -> dispatchConnection(session, connection);
       case ServerCommand serverCommand -> server.execute(db, serverCommand);
-      case TransactionCommand _ ->
-          throw new IllegalArgumentException("transactions are controlled by the engine");
+      case TransactionCommand _, SubscriptionCommand _ ->
+          throw new IllegalArgumentException("the engine handles session state");
       case KeyCommand key -> keys.execute(db, key);
       case StringCommand string -> strings.execute(db, string);
       case ListCommand list -> lists.execute(db, list);

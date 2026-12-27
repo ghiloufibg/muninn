@@ -23,6 +23,9 @@ I/O is concurrent, mutation is serial. Each connection gets a virtual thread tha
 encodes. Parsed commands are queued to a single execution thread that owns all mutable state, so
 commands never interleave and the keyspace needs no locks.
 
+Waiting never happens on that thread. A client blocked in `BLPOP` is only an entry in a per-key queue
+that a later write wakes up. A subscriber that falls too far behind is disconnected.
+
 ## Modules
 
 | Module | Responsibility | Depends on |
@@ -49,7 +52,7 @@ commands never interleave and the keyspace needs no locks.
 | **M7** (done) | Snapshots |
 | **M8** (done) | Append-only file |
 | **M9** (done) | Transactions |
-| M10 | Pub/sub and blocking commands |
+| **M10** (done) | Pub/sub and blocking commands |
 | M11 | Hardening, benchmarks and v1.0 |
 | Later | RESP3, keyspace notifications, replication, off-heap storage |
 

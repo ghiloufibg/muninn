@@ -10,5 +10,8 @@ enum NullReplyChannel implements ReplyChannel {
   public void reply(final Resp reply) {}
 
   @Override
+  public void push(final Resp message) {}
+
+  @Override
   public void closeAfterReplies() {}
 }

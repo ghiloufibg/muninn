@@ -17,6 +17,7 @@ import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,32 +30,40 @@ final class ClientConnection implements ReplyChannel {
   private static final Logger LOG = LoggerFactory.getLogger(ClientConnection.class);
   private static final int READ_BUFFER = 16 * 1024;
   private static final int WRITE_BATCH = 64 * 1024;
+  private static final long PUSH_OVERHEAD = 16;
   private static final int MAX_REQUESTS_IN_FLIGHT = 1024;
 
   private sealed interface Outgoing {
     record Reply(Resp value) implements Outgoing {}
+
+    record Push(Resp message, long bytes) implements Outgoing {}
 
     record Close() implements Outgoing {}
   }
 
   private final Socket socket;
   private final CommandParser parser;
+  private final long maxPushBytes;
   private final RequestDecoder decoder;
   private final ExecutionLoop loop;
   private final CommandEngine engine;
   private final Session session = new Session(this);
   private final BlockingQueue<Outgoing> outgoing = new LinkedBlockingQueue<>();
   private final Semaphore requestSlots = new Semaphore(MAX_REQUESTS_IN_FLIGHT);
+  private final AtomicLong pendingPushBytes = new AtomicLong();
   private volatile boolean writerDone;
+  private boolean overflowed;
 
   ClientConnection(
       final Socket socket,
       final CommandParser parser,
       final RespLimits limits,
+      final long maxPushBytes,
       final ExecutionLoop loop,
       final CommandEngine engine) {
     this.socket = socket;
     this.parser = parser;
+    this.maxPushBytes = maxPushBytes;
     this.decoder = new RequestDecoder(limits);
     this.loop = loop;
     this.engine = engine;
@@ -71,6 +80,25 @@ final class ClientConnection implements ReplyChannel {
     if (!writerDone) {
       outgoing.add(new Outgoing.Reply(reply));
     }
+  }
+
+  /**
+   * Published messages are not limited by the client's own requests, so a subscriber that reads too
+   * slowly would fill the memory. It is disconnected instead, without waiting for it to catch up.
+   */
+  @Override
+  public void push(final Resp message) {
+    if (writerDone || overflowed) {
+      return;
+    }
+    final long bytes = sizeOf(message);
+    if (pendingPushBytes.addAndGet(bytes) > maxPushBytes) {
+      overflowed = true;
+      LOG.warn("Disconnecting a subscriber that is more than {} bytes behind", maxPushBytes);
+      Thread.ofVirtual().name("muninn-closer").start(this::closeNow);
+      return;
+    }
+    outgoing.add(new Outgoing.Push(message, bytes));
   }
 
   @Override
@@ -119,14 +147,44 @@ final class ClientConnection implements ReplyChannel {
     }
   }
 
+  private void encode(final Outgoing next, final RespEncoder encoder) {
+    switch (next) {
+      case Outgoing.Reply reply -> {
+        encoder.encode(reply.value());
+        requestSlots.release();
+      }
+      case Outgoing.Push push -> {
+        encoder.encode(push.message());
+        pendingPushBytes.addAndGet(-push.bytes());
+      }
+      case Outgoing.Close _ -> throw new IllegalArgumentException("nothing to encode");
+    }
+  }
+
+  private void closeNow() {
+    try {
+      socket.close();
+    } catch (final IOException failure) {
+      LOG.debug("Client close failed: {}", failure.getMessage());
+    }
+  }
+
+  private static long sizeOf(final Resp message) {
+    return switch (message) {
+      case Resp.ArrayReply array ->
+          PUSH_OVERHEAD + array.elements().stream().mapToLong(ClientConnection::sizeOf).sum();
+      case Resp.BulkString bulk -> PUSH_OVERHEAD + bulk.value().length();
+      default -> PUSH_OVERHEAD;
+    };
+  }
+
   private void writeReplies() {
     try (socket) {
       final OutputStream output = socket.getOutputStream();
       final RespEncoder encoder = new RespEncoder();
       Outgoing next = outgoing.take();
-      while (next instanceof Outgoing.Reply reply) {
-        encoder.encode(reply.value());
-        requestSlots.release();
+      while (!(next instanceof Outgoing.Close)) {
+        encode(next, encoder);
         if (outgoing.isEmpty() || encoder.length() >= WRITE_BATCH) {
           encoder.drainTo(output);
         }

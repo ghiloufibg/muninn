@@ -15,6 +15,7 @@ public final class Keyspace {
   private final List<Db> databases;
 
   private RemovalListener removalListener = (_, _, _) -> {};
+  private WriteListener writeListener = (_, _) -> {};
   private boolean expirySuspended;
   private long usedBytes;
   private long lastVersion;
@@ -66,6 +67,10 @@ public final class Keyspace {
     removalListener = listener;
   }
 
+  public void onWrite(final WriteListener listener) {
+    writeListener = listener;
+  }
+
   /**
    * While suspended, expired keys stay visible. Replaying a log needs this: a command logged before
    * a key expired must still find that key, although its expiry has passed since.
@@ -80,6 +85,10 @@ public final class Keyspace {
 
   void notifyRemoval(final int database, final Bytes key, final RemovalListener.Reason reason) {
     removalListener.onRemoval(database, key, reason);
+  }
+
+  void notifyWrite(final int database, final Bytes key) {
+    writeListener.onWrite(database, key);
   }
 
   void adjustUsedBytes(final long delta) {

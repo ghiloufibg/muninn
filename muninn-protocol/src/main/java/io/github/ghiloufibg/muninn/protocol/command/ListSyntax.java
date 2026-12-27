@@ -18,6 +18,8 @@ final class ListSyntax {
     table.define("RPUSHX", 2, UNLIMITED, args -> push(args, End.RIGHT, true));
     table.define("LPOP", 1, 2, args -> pop(args, End.LEFT));
     table.define("RPOP", 1, 2, args -> pop(args, End.RIGHT));
+    table.define("BLPOP", 2, UNLIMITED, args -> blockingPop(args, End.LEFT));
+    table.define("BRPOP", 2, UNLIMITED, args -> blockingPop(args, End.RIGHT));
     table.define("LLEN", 1, args -> new ListCommand.Length(args.get(0)));
     table.define("LINDEX", 2, args -> new ListCommand.Index(args.get(0), integer(args.get(1))));
     table.define(
@@ -43,6 +45,11 @@ final class ListSyntax {
 
   private static Command pop(final List<Bytes> args, final End end) {
     return new ListCommand.Pop(args.get(0), end, Arguments.optionalCount(args, 1));
+  }
+
+  private static Command blockingPop(final List<Bytes> args, final End end) {
+    return new ListCommand.BlockingPop(
+        args.subList(0, args.size() - 1), end, Arguments.timeout(args.getLast()));
   }
 
   private static Command insert(final List<Bytes> args) {

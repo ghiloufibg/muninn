@@ -1,7 +1,9 @@
 package io.github.ghiloufibg.muninn.protocol.command;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalInt;
 
 public sealed interface ListCommand extends Command {
@@ -15,6 +17,10 @@ public sealed interface ListCommand extends Command {
       implements ListCommand, GrowsMemory {}
 
   record Pop(Bytes key, End end, OptionalInt count) implements ListCommand, ChangesData {}
+
+  /** Pops from the first list that has an element, waiting for one if need be. */
+  record BlockingPop(List<Bytes> keys, End end, Optional<Duration> timeout)
+      implements ListCommand, ChangesData {}
 
   record Length(Bytes key) implements ListCommand {}
 

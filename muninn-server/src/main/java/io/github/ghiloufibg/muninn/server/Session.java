@@ -1,8 +1,13 @@
 package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.protocol.command.SubscriptionCommand.Kind;
+import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
 
 /** Per-client state, confined to the execution thread. */
 final class Session {
@@ -11,6 +16,9 @@ final class Session {
 
   private final ReplyChannel replies;
   private final Map<WatchedKey, Long> watchedVersions = new HashMap<>();
+  private final Map<Kind, Set<Bytes>> subscriptions =
+      Map.of(Kind.CHANNEL, new LinkedHashSet<>(), Kind.PATTERN, new LinkedHashSet<>());
+  private final Queue<Runnable> deferredRequests = new ArrayDeque<>();
   private Transaction transaction;
   private boolean closing;
   private int database;
@@ -59,6 +67,19 @@ final class Session {
 
   Map<WatchedKey, Long> watchedVersions() {
     return watchedVersions;
+  }
+
+  Set<Bytes> subscriptions(final Kind kind) {
+    return subscriptions.get(kind);
+  }
+
+  int subscriptionCount() {
+    return subscriptions.values().stream().mapToInt(Set::size).sum();
+  }
+
+  /** Requests that arrived while the client was blocked, oldest first. */
+  Queue<Runnable> deferredRequests() {
+    return deferredRequests;
   }
 
   /** Once closing, no further request of this client is executed. */

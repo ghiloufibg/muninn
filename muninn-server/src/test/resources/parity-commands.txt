@@ -335,6 +335,37 @@ SET in-db-1 x
 SELECT 0
 EXEC
 EXISTS in-db-1
+DEL bl bl2
+RPUSH bl a b c d
+BLPOP nokey bl 1
+BRPOP bl nokey 0
+BLPOP nokey 0.01
+BLPOP nokey -1
+BLPOP nokey abc
+BLPOP nokey
+SET notalist 1
+BLPOP notalist 1
+BLPOP nokey notalist bl 1
+MULTI
+BLPOP nokey 0
+BLPOP bl 0
+EXEC
+BRPOP bl 0
+EXISTS bl
+PUBLISH nobody hello
+MULTI
+PUBLISH nobody hello
+EXEC
+UNSUBSCRIBE
+PUNSUBSCRIBE
+SUBSCRIBE news
+PING
+PING hi
+PSUBSCRIBE n*
+UNSUBSCRIBE news
+UNSUBSCRIBE never
+PUNSUBSCRIBE
+PING
 RANDOMKEY extra
 FLUSHDB
 DBSIZE

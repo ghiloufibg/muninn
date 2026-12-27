@@ -4,8 +4,10 @@ import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.Numbers;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.OptionalInt;
 
 /** Conversions from raw arguments, with the error messages Redis clients expect. */
@@ -16,6 +18,9 @@ public final class Arguments {
 
   // Doubles span roughly 1e-324 to 1e308. Larger scales would only serve to exhaust memory.
   private static final int MAX_DECIMAL_SCALE = 400;
+
+  // About 30 years, which keeps deadlines in nanoseconds far from overflowing.
+  private static final double MAX_TIMEOUT_SECONDS = 1e9;
 
   private Arguments() {}
 
@@ -58,6 +63,23 @@ public final class Arguments {
                 0,
                 Integer.MAX_VALUE,
                 "value is out of range, must be positive"));
+  }
+
+  /** Reads a timeout in seconds, where zero means to wait forever. */
+  static Optional<Duration> timeout(final Bytes argument) {
+    final double seconds =
+        Numbers.parseDouble(argument)
+            .orElseThrow(
+                () -> new MuninnCommandException("timeout is not a float or out of range"));
+    if (seconds < 0) {
+      throw new MuninnCommandException("timeout is negative");
+    }
+    if (seconds > MAX_TIMEOUT_SECONDS) {
+      throw new MuninnCommandException("timeout is out of range");
+    }
+    return seconds == 0
+        ? Optional.empty()
+        : Optional.of(Duration.ofNanos((long) Math.ceil(seconds * 1e9)));
   }
 
   static String keyword(final Bytes argument) {

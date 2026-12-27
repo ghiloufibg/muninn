@@ -16,7 +16,32 @@ final class GeneralSyntax {
     defineConnection(table);
     defineServer(table);
     defineTransactions(table);
+    definePubSub(table);
     defineKeys(table);
+  }
+
+  private static void definePubSub(final CommandTable table) {
+    table.define(
+        "SUBSCRIBE",
+        1,
+        UNLIMITED,
+        args -> new SubscriptionCommand.Subscribe(SubscriptionCommand.Kind.CHANNEL, args));
+    table.define(
+        "PSUBSCRIBE",
+        1,
+        UNLIMITED,
+        args -> new SubscriptionCommand.Subscribe(SubscriptionCommand.Kind.PATTERN, args));
+    table.define(
+        "UNSUBSCRIBE",
+        0,
+        UNLIMITED,
+        args -> new SubscriptionCommand.Unsubscribe(SubscriptionCommand.Kind.CHANNEL, args));
+    table.define(
+        "PUNSUBSCRIBE",
+        0,
+        UNLIMITED,
+        args -> new SubscriptionCommand.Unsubscribe(SubscriptionCommand.Kind.PATTERN, args));
+    table.define("PUBLISH", 2, args -> new ServerCommand.Publish(args.get(0), args.get(1)));
   }
 
   private static void defineTransactions(final CommandTable table) {

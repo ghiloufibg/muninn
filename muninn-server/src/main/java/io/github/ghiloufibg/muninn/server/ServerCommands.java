@@ -13,13 +13,16 @@ final class ServerCommands {
   private final ConfigRegistry config;
   private final SnapshotManager snapshots;
   private final MutationLog mutationLog;
+  private final PubSub pubSub;
 
   ServerCommands(
       final Keyspace keyspace,
       final ServerInfo info,
       final ConfigRegistry config,
       final SnapshotManager snapshots,
-      final MutationLog mutationLog) {
+      final MutationLog mutationLog,
+      final PubSub pubSub) {
+    this.pubSub = pubSub;
     this.mutationLog = mutationLog;
     this.snapshots = snapshots;
     this.config = config;
@@ -53,6 +56,8 @@ final class ServerCommands {
         mutationLog.rewrite();
         yield new Resp.SimpleString("Background append only file rewriting started");
       }
+      case ServerCommand.Publish publish ->
+          Resp.integer(pubSub.publish(publish.channel(), publish.message()));
       case ServerCommand.LastSave _ -> Resp.integer(snapshots.lastSaveSeconds());
       case ServerCommand.DescribeCommands _ -> Resp.array();
     };

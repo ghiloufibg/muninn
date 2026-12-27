@@ -87,6 +87,7 @@ public final class Db {
     slot.version = keyspace.nextVersion();
     slot.lastAccess = keyspace.nextAccessTick();
     keyspace.recordMutation();
+    keyspace.notifyWrite(index, key);
   }
 
   public boolean remove(final Bytes key) {

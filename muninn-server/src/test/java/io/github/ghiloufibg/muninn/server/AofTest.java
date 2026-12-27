@@ -234,7 +234,8 @@ class AofTest {
             full,
             AppendOnlyFile.open(full, 0),
             config,
-            new AofManager.Executors(Runnable::run, Runnable::run, Runnable::run)));
+            new AofManager.Executors(Runnable::run, Runnable::run, Runnable::run)),
+        System::nanoTime);
   }
 
   private static void execute(
@@ -247,6 +248,9 @@ class AofTest {
               public void reply(final Resp reply) {
                 replies.add(reply);
               }
+
+              @Override
+              public void push(final Resp message) {}
 
               @Override
               public void closeAfterReplies() {}

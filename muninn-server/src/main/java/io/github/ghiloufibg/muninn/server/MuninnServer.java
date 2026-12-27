@@ -51,7 +51,7 @@ public final class MuninnServer implements AutoCloseable {
     }
     final SnapshotManager snapshots =
         new SnapshotManager(keyspace, snapshotFile, config.savePoints(), background, loop::submit);
-    this.engine = new CommandEngine(keyspace, config, snapshots, mutationLog);
+    this.engine = new CommandEngine(keyspace, config, snapshots, mutationLog, System::nanoTime);
     this.serverSocket = new ServerSocket();
   }
 
@@ -126,6 +126,6 @@ public final class MuninnServer implements AutoCloseable {
 
   private void accept(final Socket socket) throws IOException {
     socket.setTcpNoDelay(true);
-    new ClientConnection(socket, parser, limits, loop, engine).start();
+    new ClientConnection(socket, parser, limits, config.maxPushBytes(), loop, engine).start();
   }
 }

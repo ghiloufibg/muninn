@@ -5,6 +5,7 @@ public sealed interface Command
     permits ConnectionCommand,
         ServerCommand,
         TransactionCommand,
+        SubscriptionCommand,
         KeyCommand,
         StringCommand,
         ListCommand,

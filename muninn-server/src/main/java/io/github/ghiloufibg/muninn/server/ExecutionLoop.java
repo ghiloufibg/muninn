@@ -3,6 +3,7 @@ package io.github.ghiloufibg.muninn.server;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -53,10 +54,11 @@ final class ExecutionLoop {
     final List<Runnable> batch = new ArrayList<>(MAX_BATCH);
     long nextTick = System.nanoTime() + TICK_NANOS;
     while (running && !engine.hasFailed()) {
-      waitForTask(nextTick - System.nanoTime()).ifPresent(batch::add);
+      waitForTask(nanosUntilWork(engine, nextTick)).ifPresent(batch::add);
       queue.drainTo(batch, MAX_BATCH - batch.size());
       batch.forEach(ExecutionLoop::runSafely);
       batch.clear();
+      runSafely(engine::releaseTimedOut);
       runSafely(engine::endBatch);
       if (System.nanoTime() - nextTick >= 0) {
         runSafely(engine::tick);
@@ -64,6 +66,13 @@ final class ExecutionLoop {
       }
     }
     runSafely(engine::close);
+  }
+
+  private static long nanosUntilWork(final CommandEngine engine, final long nextTick) {
+    final long now = System.nanoTime();
+    final long untilTick = nextTick - now;
+    final OptionalLong deadline = engine.nextDeadline();
+    return deadline.isPresent() ? Math.min(untilTick, deadline.getAsLong() - now) : untilTick;
   }
 
   private Optional<Runnable> waitForTask(final long nanos) {

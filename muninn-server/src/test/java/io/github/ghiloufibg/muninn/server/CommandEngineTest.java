@@ -3,43 +3,19 @@ package io.github.ghiloufibg.muninn.server;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
-import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.Resp;
-import io.github.ghiloufibg.muninn.protocol.command.CommandParser;
-import io.github.ghiloufibg.muninn.store.EncodingLimits;
 import io.github.ghiloufibg.muninn.store.Keyspace;
-import java.nio.file.Path;
-import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.Random;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /** Drives the engine directly, with a fake clock and a recorded mutation log. */
 class CommandEngineTest {
 
-  private final CommandParser parser = new CommandParser();
-  private final List<String> log = new ArrayList<>();
-  private final List<Resp> replies = new ArrayList<>();
-  private long now = 1_000;
-  private boolean writable = true;
-  private final Keyspace keyspace =
-      new Keyspace(2, EncodingLimits.DEFAULT, () -> Instant.ofEpochMilli(now), new Random(1));
-  private final CommandEngine engine =
-      new CommandEngine(
-          keyspace,
-          ServerConfig.of(),
-          new SnapshotManager(
-              keyspace,
-              new SnapshotFile(Path.of("unused")),
-              SavePoints.parse(""),
-              Runnable::run,
-              Runnable::run),
-          new RecordingLog());
-  private final Session session = new Session(new RecordingChannel());
+  private final EngineHarness harness = new EngineHarness();
+  private final EngineHarness.Client client = harness.connect();
+  private final List<String> log = harness.log();
+  private final List<Resp> replies = client.replies();
+  private final Keyspace keyspace = harness.keyspace();
 
   @Test
   void only_commands_that_change_data_are_logged() {
@@ -77,7 +53,7 @@ class CommandEngineTest {
   @Test
   void lazy_expiry_is_logged_before_the_command_that_found_it() {
     run("SET k 5 PX 10");
-    now += 10;
+    harness.advanceMillis(10);
     run("INCR k");
 
     assertThat(log).containsExactly("0 SET k 5 PXAT 1010", "0 DEL k", "0 INCR k");
@@ -87,8 +63,8 @@ class CommandEngineTest {
   @Test
   void the_active_cycle_logs_its_removals() {
     run("SET k v PX 10");
-    now += 10;
-    engine.tick();
+    harness.advanceMillis(10);
+    harness.engine().tick();
 
     assertThat(log).endsWith("0 DEL k");
   }
@@ -126,7 +102,7 @@ class CommandEngineTest {
   @Test
   void changes_are_refused_while_the_log_cannot_be_written() {
     run("SET k v");
-    writable = false;
+    harness.refuseLogWrites();
 
     run("DEL k");
     assertThat(replies.getLast()).asString().contains("MISCONF");
@@ -154,7 +130,7 @@ class CommandEngineTest {
   void a_watched_key_that_expires_aborts_the_transaction() {
     run("SET k v PX 10");
     run("WATCH k");
-    now += 10;
+    harness.advanceMillis(10);
     run("MULTI");
     run("SET other v");
     run("EXEC");
@@ -186,53 +162,6 @@ class CommandEngineTest {
   }
 
   private void run(final String command) {
-    final List<Bytes> arguments = Stream.of(command.split(" ")).map(Bytes::of).toList();
-    engine.handle(session, new CommandEngine.Request(parser.parse(arguments), arguments));
-    engine.endBatch();
-  }
-
-  private static String text(final List<Bytes> command) {
-    return command.stream().map(Bytes::toString).collect(Collectors.joining(" "));
-  }
-
-  private final class RecordingChannel implements ReplyChannel {
-
-    @Override
-    public void reply(final Resp reply) {
-      replies.add(reply);
-    }
-
-    @Override
-    public void closeAfterReplies() {}
-  }
-
-  private final class RecordingLog implements MutationLog {
-
-    @Override
-    public void append(final int database, final List<Bytes> command) {
-      log.add(database + " " + text(command));
-    }
-
-    @Override
-    public void flush() {}
-
-    @Override
-    public void tick() {}
-
-    @Override
-    public boolean isWritable() {
-      return writable;
-    }
-
-    @Override
-    public void rewrite() {}
-
-    @Override
-    public Map<String, Object> describe() {
-      return Map.of();
-    }
-
-    @Override
-    public void close() {}
+    client.run(command);
   }
 }

@@ -22,6 +22,8 @@ public sealed interface ServerCommand extends Command {
 
   record RewriteLog() implements ServerCommand, NotInTransactions {}
 
+  record Publish(Bytes channel, Bytes message) implements ServerCommand {}
+
   record LastSave() implements ServerCommand {}
 
   /** Clients such as redis-cli probe this on connect; Muninn publishes no command table. */

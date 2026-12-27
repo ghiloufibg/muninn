@@ -1,0 +1,142 @@
+package io.github.ghiloufibg.muninn.server;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.ghiloufibg.muninn.protocol.Resp;
+import io.github.ghiloufibg.muninn.server.EngineHarness.Client;
+import org.junit.jupiter.api.Test;
+
+class BlockingCommandsTest {
+
+  private final EngineHarness harness = new EngineHarness();
+  private final Client pusher = harness.connect();
+  private final Client first = harness.connect();
+  private final Client second = harness.connect();
+
+  @Test
+  void a_push_wakes_waiting_clients_in_the_order_they_arrived() {
+    first.run("BLPOP list 0");
+    second.run("BRPOP list 0");
+    assertThat(pusher.run("RPUSH list a b c")).isEqualTo(Resp.integer(3));
+
+    assertThat(first.replies()).containsExactly(popped("list", "a"));
+    assertThat(second.replies()).containsExactly(popped("list", "c"));
+    assertThat(harness.log()).containsExactly("0 RPUSH list a b c", "0 LPOP list", "0 RPOP list");
+  }
+
+  @Test
+  void one_element_wakes_only_one_client() {
+    first.run("BLPOP list 0");
+    second.run("BLPOP list 0");
+    pusher.run("RPUSH list a");
+    assertThat(second.replies()).isEmpty();
+
+    pusher.run("RPUSH list b");
+    assertThat(second.replies()).containsExactly(popped("list", "b"));
+  }
+
+  @Test
+  void any_of_several_keys_wakes_the_client_exactly_once() {
+    first.run("BLPOP one two one 0");
+    pusher.run("RPUSH two x");
+    pusher.run("RPUSH one y");
+
+    assertThat(first.replies()).containsExactly(popped("two", "x"));
+    assertThat(pusher.run("LLEN one")).isEqualTo(Resp.integer(1));
+  }
+
+  @Test
+  void a_timeout_answers_null_at_its_deadline_and_not_before() {
+    first.run("BLPOP list 0.5");
+    second.run("BLPOP list 0");
+    harness.advanceMillis(499);
+    assertThat(first.replies()).isEmpty();
+
+    harness.advanceMillis(1);
+    assertThat(first.replies()).containsExactly(Resp.NullReply.ARRAY);
+    assertThat(harness.engine().nextDeadline()).isEmpty();
+    pusher.run("RPUSH list a");
+    assertThat(second.replies()).containsExactly(popped("list", "a"));
+  }
+
+  @Test
+  void a_disconnected_client_never_consumes_an_element() {
+    first.run("BLPOP list 0");
+    second.run("BLPOP list 0");
+    first.disconnect();
+    pusher.run("RPUSH list a");
+
+    assertThat(first.replies()).isEmpty();
+    assertThat(second.replies()).containsExactly(popped("list", "a"));
+  }
+
+  @Test
+  void requests_after_a_blocked_one_wait_their_turn() {
+    first.run("BLPOP list 0");
+    first.run("SET k v");
+    first.run("BLPOP list 0");
+    first.run("GET k");
+    assertThat(pusher.run("EXISTS k")).isEqualTo(Resp.integer(0));
+
+    pusher.run("RPUSH list a");
+    assertThat(first.replies()).containsExactly(popped("list", "a"), Resp.OK);
+    pusher.run("RPUSH list b");
+    assertThat(first.replies()).endsWith(popped("list", "b"), Resp.bulk("v"));
+  }
+
+  @Test
+  void a_released_client_can_wake_the_next_one() {
+    first.run("BLPOP start 0");
+    first.run("RPUSH relay x");
+    second.run("BLPOP relay 0");
+    pusher.run("RPUSH start go");
+
+    assertThat(second.replies()).containsExactly(popped("relay", "x"));
+  }
+
+  @Test
+  void a_transaction_never_blocks_and_wakes_others_only_when_complete() {
+    pusher.run("MULTI");
+    pusher.run("BLPOP list 0");
+    assertThat(pusher.run("EXEC")).isEqualTo(Resp.array(Resp.NullReply.ARRAY));
+
+    first.run("BLPOP list 0");
+    pusher.run("MULTI");
+    pusher.run("RPUSH list a");
+    pusher.run("DEL list");
+    pusher.run("EXEC");
+    assertThat(first.replies()).isEmpty();
+
+    pusher.run("MULTI");
+    pusher.run("RPUSH list b");
+    pusher.run("LPUSH list c");
+    pusher.run("EXEC");
+    assertThat(first.replies()).containsExactly(popped("list", "c"));
+    assertThat(harness.log()).endsWith("0 EXEC", "0 LPOP list");
+  }
+
+  @Test
+  void a_renamed_list_wakes_clients_but_another_type_does_not() {
+    first.run("BLPOP list 0");
+    pusher.run("SET list text");
+    pusher.run("DEL list");
+    assertThat(first.replies()).isEmpty();
+
+    pusher.run("RPUSH other a");
+    pusher.run("RENAME other list");
+    assertThat(first.replies()).containsExactly(popped("list", "a"));
+  }
+
+  @Test
+  void databases_are_kept_apart() {
+    first.run("BLPOP list 0");
+    pusher.run("SELECT 1");
+    pusher.run("RPUSH list a");
+
+    assertThat(first.replies()).isEmpty();
+  }
+
+  private static Resp popped(final String key, final String value) {
+    return Resp.array(Resp.bulk(key), Resp.bulk(value));
+  }
+}

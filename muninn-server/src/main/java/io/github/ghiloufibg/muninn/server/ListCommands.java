@@ -11,12 +11,15 @@ import io.github.ghiloufibg.muninn.store.RList;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 final class ListCommands {
 
   private final EncodingLimits limits;
+  private final Propagation propagation;
 
-  ListCommands(final EncodingLimits limits) {
+  ListCommands(final EncodingLimits limits, final Propagation propagation) {
+    this.propagation = propagation;
     this.limits = limits;
   }
 
@@ -24,6 +27,7 @@ final class ListCommands {
     return switch (command) {
       case ListCommand.Push push -> push(db, push);
       case ListCommand.Pop pop -> pop(db, pop);
+      case ListCommand.BlockingPop pop -> popFirstAvailable(db, pop);
       case ListCommand.Length length ->
           Resp.integer(find(db, length.key()).map(RList::size).orElse(0));
       case ListCommand.Index index -> index(db, index);
@@ -67,6 +71,18 @@ final class ListCommands {
       db.put(command.key(), list);
     }
     return command.count().isPresent() ? Resp.bulkArray(popped) : Resp.bulk(popped.getFirst());
+  }
+
+  /** Never waits itself. A null reply tells the engine that there was nothing to pop. */
+  private Resp popFirstAvailable(final Db db, final ListCommand.BlockingPop command) {
+    for (final Bytes key : command.keys()) {
+      if (find(db, key).isPresent()) {
+        final Resp value = pop(db, new ListCommand.Pop(key, command.end(), OptionalInt.empty()));
+        propagation.replaceWith(command.end() == End.LEFT ? "LPOP" : "RPOP", key);
+        return Resp.array(Resp.bulk(key), value);
+      }
+    }
+    return Resp.NullReply.ARRAY;
   }
 
   private static Resp index(final Db db, final ListCommand.Index command) {

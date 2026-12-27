@@ -6,18 +6,27 @@ import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ListCommand;
+import io.github.ghiloufibg.muninn.protocol.command.SubscriptionCommand;
 import io.github.ghiloufibg.muninn.protocol.command.TransactionCommand;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.Evictor;
 import io.github.ghiloufibg.muninn.store.ExpiryCycle;
 import io.github.ghiloufibg.muninn.store.Keyspace;
+import io.github.ghiloufibg.muninn.store.RList;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Queue;
 import java.util.Set;
+import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,6 +43,10 @@ final class CommandEngine {
   private final Keyspace keyspace;
   private final CommandExecutor executor;
   private final Transactions transactions;
+  private final PubSub pubSub = new PubSub(this::push);
+  private final BlockedClients blocked = new BlockedClients();
+  private final Queue<Session> resumable = new ArrayDeque<>();
+  private final LongSupplier nanoTime;
   private final MutationLog mutationLog;
   private final ExpiryCycle expiryCycle;
   private final SnapshotManager snapshots;
@@ -48,7 +61,9 @@ final class CommandEngine {
       final Keyspace keyspace,
       final ServerConfig config,
       final SnapshotManager snapshots,
-      final MutationLog mutationLog) {
+      final MutationLog mutationLog,
+      final LongSupplier nanoTime) {
+    this.nanoTime = nanoTime;
     this.snapshots = snapshots;
     this.keyspace = keyspace;
     this.mutationLog = mutationLog;
@@ -60,7 +75,7 @@ final class CommandEngine {
     final Propagation propagation = new Propagation();
     final ServerCommands serverCommands =
         new ServerCommands(
-            keyspace, describeServer(), adjustableConfig(config), snapshots, mutationLog);
+            keyspace, describeServer(), adjustableConfig(config), snapshots, mutationLog, pubSub);
     this.executor =
         new CommandExecutor(
             keyspace,
@@ -69,6 +84,7 @@ final class CommandEngine {
             mutationLog,
             evictor);
     this.transactions = new Transactions(keyspace, executor);
+    keyspace.onWrite(blocked::markReady);
   }
 
   void connect(final Session session) {
@@ -77,37 +93,52 @@ final class CommandEngine {
 
   void disconnect(final Session session) {
     sessions.remove(session);
+    pubSub.removeAll(session);
+    blocked.unblock(session);
+    session.deferredRequests().clear();
     session.markClosing();
     deliveries.add(session.replies()::closeAfterReplies);
   }
 
   void handle(final Session session, final Request request) {
-    if (session.isClosing()) {
-      return;
-    }
-    processedCommands++;
-    reply(session, execute(session, request));
-    if (request.command() instanceof ConnectionCommand.Quit) {
-      disconnect(session);
-    }
+    inTurn(session, () -> process(session, request));
   }
 
   /** Answers a request that did not parse, in order with the replies before it. */
   void reject(final Session session, final MuninnCommandException error) {
-    if (session.isClosing()) {
-      return;
-    }
-    if (session.isInTransaction()) {
-      session.transaction().markBroken();
-    }
-    reply(session, CommandExecutor.toReply(error));
+    inTurn(
+        session,
+        () -> {
+          if (session.isInTransaction()) {
+            session.transaction().markBroken();
+          }
+          reply(session, CommandExecutor.toReply(error));
+        });
   }
 
   void rejectProtocol(final Session session, final String message) {
-    if (!session.isClosing()) {
-      reply(session, Resp.error("ERR", "Protocol error: " + message));
-      disconnect(session);
+    inTurn(
+        session,
+        () -> {
+          reply(session, Resp.error("ERR", "Protocol error: " + message));
+          disconnect(session);
+        });
+  }
+
+  /** Answers blocked clients whose timeout has passed. */
+  void releaseTimedOut() {
+    final long now = nanoTime.getAsLong();
+    Optional<BlockedClients.Waiter> waiter = blocked.nextTimedOut(now);
+    while (waiter.isPresent()) {
+      release(waiter.get().session(), Resp.NullReply.ARRAY);
+      settle();
+      waiter = blocked.nextTimedOut(now);
     }
+  }
+
+  /** The nano time at which {@link #releaseTimedOut} next has something to do. */
+  OptionalLong nextDeadline() {
+    return blocked.nextDeadline();
   }
 
   /** Replies are released only here, so that later durability work can run before them. */
@@ -144,6 +175,109 @@ final class CommandEngine {
     snapshots.saveOnShutdown();
   }
 
+  /** Runs a client's task now, or once the client is no longer blocked. */
+  private void inTurn(final Session session, final Runnable task) {
+    if (session.isClosing()) {
+      return;
+    }
+    if (blocked.isBlocked(session)) {
+      session.deferredRequests().add(task);
+      return;
+    }
+    task.run();
+    settle();
+  }
+
+  /** Lets every client continue that the last command unblocked, directly or indirectly. */
+  private void settle() {
+    while (true) {
+      final Optional<BlockedClients.DbKey> key = blocked.nextReadyKey();
+      if (key.isPresent()) {
+        serve(key.get());
+      } else if (!resumable.isEmpty()) {
+        resume(resumable.remove());
+      } else {
+        return;
+      }
+    }
+  }
+
+  private void serve(final BlockedClients.DbKey key) {
+    Optional<BlockedClients.Waiter> waiter = blocked.longestWaiting(key);
+    while (waiter.isPresent() && holdsList(key)) {
+      final ListCommand.BlockingPop command = waiter.get().command();
+      final Request pop =
+          new Request(
+              new ListCommand.BlockingPop(List.of(key.key()), command.end(), command.timeout()),
+              List.of());
+      final Resp reply = executor.execute(waiter.get().session(), pop);
+      if (reply == Resp.NullReply.ARRAY) {
+        return;
+      }
+      release(waiter.get().session(), reply);
+      waiter = blocked.longestWaiting(key);
+    }
+  }
+
+  private boolean holdsList(final BlockedClients.DbKey key) {
+    return keyspace.db(key.database()).find(key.key()).filter(RList.class::isInstance).isPresent();
+  }
+
+  private void release(final Session session, final Resp reply) {
+    blocked.unblock(session);
+    reply(session, reply);
+    resumable.add(session);
+  }
+
+  /** Runs one deferred request, so that whatever it unblocks is served before the next. */
+  private void resume(final Session session) {
+    if (session.isClosing() || blocked.isBlocked(session)) {
+      return;
+    }
+    final Runnable next = session.deferredRequests().poll();
+    if (next != null) {
+      next.run();
+      resumable.add(session);
+    }
+  }
+
+  private void process(final Session session, final Request request) {
+    processedCommands++;
+    if (session.subscriptionCount() > 0 && !isAllowedWhileSubscribed(request.command())) {
+      reply(session, Resp.error("ERR", refusalWhileSubscribed(request)));
+    } else if (request.command() instanceof SubscriptionCommand command
+        && !session.isInTransaction()) {
+      final List<Resp> confirmations = pubSub.execute(session, command);
+      confirmations.subList(0, confirmations.size() - 1).forEach(each -> push(session, each));
+      reply(session, confirmations.getLast());
+    } else {
+      final boolean mayBlock = !session.isInTransaction();
+      final Resp reply = execute(session, request);
+      if (mayBlock
+          && reply == Resp.NullReply.ARRAY
+          && request.command() instanceof ListCommand.BlockingPop pop) {
+        blocked.block(session, pop, nanoTime.getAsLong());
+      } else {
+        reply(session, reply);
+      }
+    }
+    if (request.command() instanceof ConnectionCommand.Quit) {
+      disconnect(session);
+    }
+  }
+
+  private static boolean isAllowedWhileSubscribed(final Command command) {
+    return command instanceof SubscriptionCommand
+        || command instanceof ConnectionCommand.Ping
+        || command instanceof ConnectionCommand.Quit;
+  }
+
+  private static String refusalWhileSubscribed(final Request request) {
+    return "Can't execute '"
+        + request.arguments().getFirst().toString().toLowerCase(Locale.ROOT)
+        + "': only (P)SUBSCRIBE / (P)UNSUBSCRIBE / PING / QUIT are allowed in this context";
+  }
+
   private Resp execute(final Session session, final Request request) {
     if (request.command() instanceof TransactionCommand command) {
       return CommandExecutor.orError(() -> transactions.execute(session, command));
@@ -151,7 +285,15 @@ final class CommandEngine {
     if (session.isInTransaction() && !(request.command() instanceof ConnectionCommand.Quit)) {
       return CommandExecutor.orError(() -> transactions.queue(session, request));
     }
+    if (session.subscriptionCount() > 0
+        && request.command() instanceof ConnectionCommand.Ping ping) {
+      return Resp.array(Resp.bulk("pong"), Resp.bulk(ping.message().orElse(Bytes.of(""))));
+    }
     return executor.execute(session, request);
+  }
+
+  private void push(final Session session, final Resp message) {
+    deliveries.add(() -> session.replies().push(message));
   }
 
   private void reply(final Session session, final Resp reply) {
@@ -179,7 +321,14 @@ final class CommandEngine {
                 "java_version", Runtime.version(),
                 "process_id", ProcessHandle.current().pid(),
                 "uptime_in_seconds", (keyspace.clock().millis() - startedAt) / 1000));
-    info.addSection("clients", () -> fields("connected_clients", sessions.size()));
+    info.addSection(
+        "clients",
+        () ->
+            fields(
+                "connected_clients", sessions.size(),
+                "blocked_clients", blocked.size(),
+                "pubsub_channels", pubSub.count(SubscriptionCommand.Kind.CHANNEL),
+                "pubsub_patterns", pubSub.count(SubscriptionCommand.Kind.PATTERN)));
     info.addSection(
         "memory",
         () ->
