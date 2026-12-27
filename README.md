@@ -41,7 +41,7 @@ commands never interleave and the keyspace needs no locks.
 |---|---|
 | **M0** (done) | Build and guardrails |
 | **M1** (done) | Keyspace and strings |
-| M2 | Collections and encodings |
+| **M2** (done) | Collections and encodings |
 | M3 | RESP2 codec and server |
 | M4 | Full data-type commands |
 | M5 | Expiration |
@@ -52,3 +52,21 @@ commands never interleave and the keyspace needs no locks.
 | M10 | Pub/sub and blocking commands |
 | M11 | Hardening, benchmarks and v1.0 |
 | Later | RESP3, keyspace notifications, replication, off-heap storage |
+
+## Measurements
+
+### Memory per encoding
+
+Heap bytes per entry for 10,000 collections of 100 small entries each, next to the store's own
+estimate, which is what `maxmemory` will use. Reproduce with `EncodingMemoryReport`.
+
+| Collection | Compact encoding | Measured | Estimated | Full encoding | Measured | Estimated |
+|---|---|---|---|---|---|---|
+| List | listpack | 13 | 13 | quicklist | 14 | 13 |
+| Hash | listpack | 20 | 19 | hashtable | 127 | 133 |
+| Set of integers | intset | 11 | 11 | hashtable | 78 | 80 |
+| Set of strings | listpack | 6 | 6 | hashtable | 78 | 81 |
+| Sorted set | listpack | 29 | 28 | skiplist | 211 | 199 |
+
+Compact forms cost 6 to 13 times less than hash tables and skip lists, at the price of linear scans.
+A quicklist stays cheap because each of its nodes is itself a listpack.

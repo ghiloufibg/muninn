@@ -1,6 +1,6 @@
 package io.github.ghiloufibg.muninn.store;
 
-public sealed interface RedisValue permits RString {
+public sealed interface RedisValue permits RString, RList, RHash, RSet, RSortedSet {
 
   ValueType type();
 
