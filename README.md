@@ -5,7 +5,7 @@ high-throughput single-process database works. It is not a drop-in Redis replace
 
 ## Status
 
-M0 is complete: the build, conventions and guardrails exist. There is no data store yet.
+Milestones marked done in the roadmap are implemented and tested.
 
 ## Getting started
 
@@ -40,7 +40,7 @@ commands never interleave and the keyspace needs no locks.
 | Milestone | Scope |
 |---|---|
 | **M0** (done) | Build and guardrails |
-| M1 | Keyspace and strings |
+| **M1** (done) | Keyspace and strings |
 | M2 | Collections and encodings |
 | M3 | RESP2 codec and server |
 | M4 | Full data-type commands |

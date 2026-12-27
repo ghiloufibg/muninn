@@ -19,4 +19,4 @@ jobs:
           java-version: 25
           cache: maven
       - run: .githooks/commit-msg-test.sh
-      - run: mvn -B verify
+      - run: mvn -B -T1C verify
