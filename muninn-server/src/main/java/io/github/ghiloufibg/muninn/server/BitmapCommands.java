@@ -8,15 +8,16 @@ import io.github.ghiloufibg.muninn.protocol.command.BitmapCommand.FieldType;
 import io.github.ghiloufibg.muninn.protocol.command.BitmapCommand.Overflow;
 import io.github.ghiloufibg.muninn.store.Db;
 import io.github.ghiloufibg.muninn.store.RString;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 
-/** Stored strings never change, so every write makes a copy of the whole string. */
+/** Bitmaps are plain strings, read and changed without copying them. */
 final class BitmapCommands {
+
+  private static final int CHUNK_BYTES = 8 * 1024;
 
   /** Bits from one offset up to, but not including, another. */
   private record Span(long from, long to) {
@@ -31,9 +32,9 @@ final class BitmapCommands {
   static Resp execute(final Db db, final BitmapCommand command) {
     return switch (command) {
       case BitmapCommand.SetBit set -> setBit(db, set);
-      case BitmapCommand.GetBit get -> Resp.integer(bitAt(read(db, get.key()), get.offset()));
+      case BitmapCommand.GetBit get -> Resp.integer(bitAt(find(db, get.key()), get.offset()));
       case BitmapCommand.Count count -> {
-        final Bytes value = read(db, count.key());
+        final RString value = find(db, count.key());
         yield Resp.integer(
             countOnes(
                 value,
@@ -47,7 +48,7 @@ final class BitmapCommands {
       case BitmapCommand.Position position -> position(db, position);
       case BitmapCommand.Combine combine -> combine(db, combine);
       case BitmapCommand.ReadFields fields -> {
-        final byte[] bits = read(db, fields.key()).array();
+        final RString bits = find(db, fields.key());
         yield new Resp.ArrayReply(
             fields.actions().stream()
                 .map(get -> Resp.integer(field(bits, get.type(), get.offset())))
@@ -57,18 +58,18 @@ final class BitmapCommands {
     };
   }
 
-  private static Bytes read(final Db db, final Bytes key) {
-    return db.find(key, RString.class).map(RString::bytes).orElse(Bytes.EMPTY);
+  private static RString find(final Db db, final Bytes key) {
+    return db.find(key, RString.class).orElse(RString.EMPTY);
   }
 
   private static Resp setBit(final Db db, final BitmapCommand.SetBit command) {
-    final Bytes current = read(db, command.key());
+    final RString current = find(db, command.key());
     final boolean previous = bitAt(current, command.offset());
     final int size = (int) (command.offset() / 8) + 1;
     if (previous != command.value() || size > current.length()) {
-      final byte[] changed = Arrays.copyOf(current.array(), Math.max(size, current.length()));
+      final RString changed = db.edit(command.key(), size);
       writeBit(changed, command.offset(), command.value());
-      db.put(command.key(), RString.of(Bytes.wrap(changed)));
+      db.put(command.key(), changed);
     }
     return Resp.integer(previous);
   }
@@ -78,7 +79,7 @@ final class BitmapCommands {
     if (found.isEmpty()) {
       return Resp.integer(command.value() ? -1 : 0);
     }
-    final Bytes value = found.get().bytes();
+    final RString value = found.get();
     final Span span = resolve(command.range(), value.length());
     if (span.isEmpty()) {
       return Resp.integer(-1);
@@ -104,13 +105,12 @@ final class BitmapCommands {
     return start > stop ? new Span(0, 0) : new Span(start * scale, (stop + 1) * scale);
   }
 
-  private static long countOnes(final Bytes value, final Span span) {
-    final ByteBuffer bits = ByteBuffer.wrap(value.array());
+  private static long countOnes(final RString value, final Span span) {
     long count = 0;
     long offset = span.from();
     while (offset < span.to()) {
       if (offset % 8 == 0 && span.to() - offset >= Long.SIZE) {
-        count += Long.bitCount(bits.getLong((int) (offset / 8)));
+        count += Long.bitCount(value.longAt((int) (offset / 8)));
         offset += Long.SIZE;
       } else {
         count += bitAt(value, offset) ? 1 : 0;
@@ -120,14 +120,13 @@ final class BitmapCommands {
     return count;
   }
 
-  private static long indexOf(final Bytes value, final boolean bit, final Span span) {
-    final ByteBuffer bits = ByteBuffer.wrap(value.array());
+  private static long indexOf(final RString value, final boolean bit, final Span span) {
     final long uninteresting = bit ? 0 : -1;
     long offset = span.from();
     while (offset < span.to()) {
       if (offset % 8 == 0
           && span.to() - offset >= Long.SIZE
-          && bits.getLong((int) (offset / 8)) == uninteresting) {
+          && value.longAt((int) (offset / 8)) == uninteresting) {
         offset += Long.SIZE;
       } else if (bitAt(value, offset) == bit) {
         return offset;
@@ -139,44 +138,76 @@ final class BitmapCommands {
   }
 
   private static Resp combine(final Db db, final BitmapCommand.Combine command) {
-    final List<Bytes> sources = command.keys().stream().map(key -> read(db, key)).toList();
-    final int length = sources.stream().mapToInt(Bytes::length).max().orElse(0);
+    final List<RString> sources = command.keys().stream().map(key -> find(db, key)).toList();
+    final int length = sources.stream().mapToInt(RString::length).max().orElse(0);
     if (length == 0) {
       db.remove(command.destination());
       return Resp.integer(0);
     }
-    final byte[] result = Arrays.copyOf(sources.getFirst().array(), length);
-    for (final Bytes source : sources.subList(1, sources.size())) {
-      for (int i = 0; i < length; i++) {
-        final byte operand = i < source.length() ? source.byteAt(i) : 0;
-        result[i] =
-            switch (command.operation()) {
-              case AND -> (byte) (result[i] & operand);
-              case OR -> (byte) (result[i] | operand);
-              case XOR -> (byte) (result[i] ^ operand);
-              case NOT -> throw new IllegalArgumentException("NOT takes a single key");
-            };
+    final byte[] result = new byte[length];
+    final byte[] combined = new byte[CHUNK_BYTES];
+    final byte[] operand = new byte[CHUNK_BYTES];
+    for (int from = 0; from < length; from += CHUNK_BYTES) {
+      readChunk(sources.getFirst(), from, combined);
+      if (command.operation() == BitmapCommand.Operation.NOT) {
+        invert(combined);
       }
-    }
-    if (command.operation() == BitmapCommand.Operation.NOT) {
-      for (int i = 0; i < length; i++) {
-        result[i] = (byte) ~result[i];
+      for (final RString source : sources.subList(1, sources.size())) {
+        readChunk(source, from, operand);
+        apply(command.operation(), combined, operand);
       }
+      System.arraycopy(combined, 0, result, from, Math.min(CHUNK_BYTES, length - from));
     }
-    db.replace(command.destination(), RString.of(Bytes.wrap(result)));
+    db.replace(command.destination(), RString.owning(result));
     return Resp.integer(length);
   }
 
+  /** A string counts as if zeros followed. */
+  private static void readChunk(final RString source, final int from, final byte[] chunk) {
+    final int count = Math.clamp((long) source.length() - from, 0, chunk.length);
+    if (count > 0) {
+      source.read(from, chunk, count);
+    }
+    Arrays.fill(chunk, count, chunk.length, (byte) 0);
+  }
+
+  private static void invert(final byte[] bits) {
+    for (int i = 0; i < bits.length; i++) {
+      bits[i] = (byte) ~bits[i];
+    }
+  }
+
+  // The JVM processes many bytes at once in loops as plain as these.
+  private static void apply(
+      final BitmapCommand.Operation operation, final byte[] combined, final byte[] operand) {
+    switch (operation) {
+      case AND -> {
+        for (int i = 0; i < combined.length; i++) {
+          combined[i] &= operand[i];
+        }
+      }
+      case OR -> {
+        for (int i = 0; i < combined.length; i++) {
+          combined[i] |= operand[i];
+        }
+      }
+      case XOR -> {
+        for (int i = 0; i < combined.length; i++) {
+          combined[i] ^= operand[i];
+        }
+      }
+      case NOT -> throw new IllegalArgumentException("NOT takes a single key");
+    }
+  }
+
   private static Resp changeFields(final Db db, final BitmapCommand.ChangeFields command) {
-    final Bytes current = read(db, command.key());
+    RString bits = find(db, command.key());
     final long lastBit =
         command.actions().stream()
             .filter(action -> !(action instanceof BitmapCommand.GetField))
             .mapToLong(action -> action.offset() + action.type().bits() - 1)
             .max()
             .orElseThrow();
-    final byte[] bits =
-        Arrays.copyOf(current.array(), Math.max(current.length(), (int) (lastBit / 8) + 1));
     final List<Resp> replies = new ArrayList<>();
     boolean changed = false;
     for (final BitmapCommand.FieldAction action : command.actions()) {
@@ -193,15 +224,18 @@ final class BitmapCommands {
         continue;
       }
       if (!(action instanceof BitmapCommand.GetField)) {
+        if (!changed) {
+          bits = db.edit(command.key(), (int) (lastBit / 8) + 1);
+          changed = true;
+        }
         writeField(bits, action.type(), action.offset(), next.getAsLong());
-        changed = true;
       }
       replies.add(
           Resp.integer(
               action instanceof BitmapCommand.IncrementField ? next.getAsLong() : previous));
     }
     if (changed) {
-      db.put(command.key(), RString.of(Bytes.wrap(bits)));
+      db.put(command.key(), bits);
     }
     return new Resp.ArrayReply(replies);
   }
@@ -232,30 +266,31 @@ final class BitmapCommands {
     return type.signed() ? value << unused >> unused : value << unused >>> unused;
   }
 
-  private static long field(final byte[] bits, final FieldType type, final long offset) {
+  private static long field(final RString bits, final FieldType type, final long offset) {
     long value = 0;
     for (int i = 0; i < type.bits(); i++) {
       final int index = (int) ((offset + i) / 8);
-      final int bit = index < bits.length ? bits[index] >> 7 - (offset + i) % 8 & 1 : 0;
+      final int bit = index < bits.length() ? bits.byteAt(index) >> 7 - (offset + i) % 8 & 1 : 0;
       value = value << 1 | bit;
     }
     return truncate(type, value);
   }
 
   private static void writeField(
-      final byte[] bits, final FieldType type, final long offset, final long value) {
+      final RString bits, final FieldType type, final long offset, final long value) {
     for (int i = 0; i < type.bits(); i++) {
       writeBit(bits, offset + i, (value >>> type.bits() - 1 - i & 1) == 1);
     }
   }
 
-  private static void writeBit(final byte[] bits, final long offset, final boolean value) {
+  private static void writeBit(final RString bits, final long offset, final boolean value) {
     final int index = (int) (offset / 8);
     final int mask = 1 << 7 - offset % 8;
-    bits[index] = (byte) (value ? bits[index] | mask : bits[index] & ~mask);
+    final byte current = bits.byteAt(index);
+    bits.setByte(index, (byte) (value ? current | mask : current & ~mask));
   }
 
-  private static boolean bitAt(final Bytes value, final long offset) {
+  private static boolean bitAt(final RString value, final long offset) {
     final long index = offset / 8;
     return index < value.length() && (value.byteAt((int) index) >> 7 - offset % 8 & 1) == 1;
   }

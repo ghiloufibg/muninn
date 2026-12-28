@@ -110,6 +110,16 @@ public final class Db {
     notifyChange(key, Change.WRITTEN);
   }
 
+  /**
+   * Returns the string at a key, or an empty one, for changing it in place. Zeros are added up to
+   * the given length. The caller must make its changes at once and then {@link #put} the string.
+   */
+  public RString edit(final Bytes key, final int minimumLength) {
+    final RString editable = find(key, RString.class).orElse(RString.EMPTY).editable(minimumLength);
+    // Finding a place can fail, which must not happen between changing and storing it.
+    return editable.isShort() ? editable : (RString) keyspace.place(editable);
+  }
+
   /** Stores a value as if the key were new, without its previous expiry. */
   public void replace(final Bytes key, final RedisValue value) {
     if (value.isEmpty()) {

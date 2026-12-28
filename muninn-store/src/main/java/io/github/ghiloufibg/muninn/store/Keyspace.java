@@ -127,7 +127,7 @@ public final class Keyspace implements AutoCloseable {
   /** Decides where a value that is about to be stored lives. */
   RedisValue place(final RedisValue value) {
     return value instanceof RString string
-        ? string.moveOffHeap(offHeap, offHeapMinimumLength)
+        ? string.settled().moveOffHeap(offHeap, offHeapMinimumLength)
         : value;
   }
 

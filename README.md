@@ -5,7 +5,7 @@ high-throughput single-process database works. It is not a drop-in Redis replace
 
 ## Status
 
-Version 1.5. Every numbered milestone in the roadmap is implemented and tested.
+Version 1.6. Every numbered milestone in the roadmap is implemented and tested.
 
 ## Getting started
 
@@ -74,7 +74,7 @@ missed changes must still fit in the primary's `repl-backlog-size`. In every oth
 data again, as does a former primary holding writes that nobody else received.
 `INFO replication` counts both kinds as `sync_partial_ok` and `sync_full`.
 
-Servers with versions 1.4 and 1.5 can replicate each other, so they can be upgraded one by one. Going
+Servers from version 1.4 on can replicate each other, so they can be upgraded one by one. Going
 back is not possible with the same files, as 1.4 cannot read those written during replication.
 
 ### Automatic failover
@@ -173,6 +173,7 @@ subscriber that falls too far behind is disconnected.
 | **M18** (done) | Streams and consumer groups |
 | **M19** (done) | Bitmaps, HyperLogLog, geo and diagnostics |
 | **M20** (done) | Partial resync after restarts and failovers |
+| **M21** (done) | Strings and bitmaps changed in place |
 
 ## Design decisions
 
@@ -204,8 +205,8 @@ subscriber that falls too far behind is disconnected.
 - Replication uses its own protocol, so Redis and Muninn cannot replicate each other.
 - `CLIENT` has no tracking, `CLIENT LIST` leaves out the fields on buffers, and `CLIENT UNPAUSE` also
   works while everything is paused. Notifications cover neither missed nor new keys (`m` and `n`).
-- Every write to a bitmap copies the whole string, as strings never change in place. At 1 MB that
-  allows about 3,000 writes per second.
+- `SETBIT`, `BITFIELD`, `SETRANGE` and `APPEND` change long strings in place. Only the first change
+  after the whole string was read or saved copies it, so alternating `GET` and `SETBIT` stays slow.
 - A `BITFIELD` that writes nothing because of `OVERFLOW FAIL` does not lengthen the string.
 - `PFCOUNT` counts anew on every call, at about 40,000 calls per second.
 - Of `MEMORY`, only `USAGE` exists. It returns the same estimate that `maxmemory` works with.

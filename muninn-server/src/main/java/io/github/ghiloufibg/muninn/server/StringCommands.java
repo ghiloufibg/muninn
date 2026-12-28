@@ -12,7 +12,6 @@ import io.github.ghiloufibg.muninn.store.RString;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.InstantSource;
-import java.util.Arrays;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -65,8 +64,7 @@ final class StringCommands {
       }
       case StringCommand.GetAndExpire get -> getAndExpire(db, get);
       case StringCommand.Append append -> append(db, append);
-      case StringCommand.StrLen strLen ->
-          Resp.integer(db.find(strLen.key(), RString.class).map(RString::length).orElse(0));
+      case StringCommand.StrLen strLen -> Resp.integer(lengthOf(db, strLen.key()));
       case StringCommand.GetRange range -> range(db, range);
       case StringCommand.SetRange range -> setRange(db, range);
       case StringCommand.IncrBy incr -> incrementBy(db, incr);
@@ -123,11 +121,12 @@ final class StringCommands {
   }
 
   private static Resp append(final Db db, final StringCommand.Append command) {
-    final Bytes current = read(db, command.key()).orElse(Bytes.EMPTY);
-    checkLength((long) current.length() + command.value().length());
-    final Bytes joined = current.concat(command.value());
-    db.put(command.key(), RString.of(joined));
-    return Resp.integer(joined.length());
+    final int length = lengthOf(db, command.key());
+    checkLength((long) length + command.value().length());
+    final RString joined = db.edit(command.key(), length + command.value().length());
+    joined.write(length, command.value());
+    db.put(command.key(), joined);
+    return Resp.integer(length + command.value().length());
   }
 
   private static Resp range(final Db db, final StringCommand.GetRange command) {
@@ -144,17 +143,15 @@ final class StringCommands {
   }
 
   private static Resp setRange(final Db db, final StringCommand.SetRange command) {
-    final Bytes current = read(db, command.key()).orElse(Bytes.EMPTY);
     if (command.value().length() == 0) {
-      return Resp.integer(current.length());
+      return Resp.integer(lengthOf(db, command.key()));
     }
     final long end = (long) command.offset() + command.value().length();
     checkLength(end);
-    final byte[] result = Arrays.copyOf(current.array(), (int) Math.max(end, current.length()));
-    System.arraycopy(
-        command.value().array(), 0, result, command.offset(), command.value().length());
-    db.put(command.key(), RString.of(Bytes.wrap(result)));
-    return Resp.integer(result.length);
+    final RString changed = db.edit(command.key(), (int) end);
+    changed.write(command.offset(), command.value());
+    db.put(command.key(), changed);
+    return Resp.integer(changed.length());
   }
 
   private static Resp incrementBy(final Db db, final StringCommand.IncrBy command) {
@@ -192,6 +189,10 @@ final class StringCommands {
     final BigDecimal sum = current.add(delta).setScale(FLOAT_DECIMALS, RoundingMode.HALF_EVEN);
     // Stripping zeros from a zero with a scale is exact, so "0" never prints as "0.000".
     return Bytes.of(sum.stripTrailingZeros().toPlainString());
+  }
+
+  private static int lengthOf(final Db db, final Bytes key) {
+    return db.find(key, RString.class).map(RString::length).orElse(0);
   }
 
   private static Optional<Bytes> read(final Db db, final Bytes key) {

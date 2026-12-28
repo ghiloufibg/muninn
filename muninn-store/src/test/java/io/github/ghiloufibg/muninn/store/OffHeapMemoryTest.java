@@ -39,7 +39,7 @@ class OffHeapMemoryTest {
       if (stored.isEmpty() || random.nextInt(10) < (growing ? 7 : 3)) {
         final byte[] data = new byte[(int) Math.pow(2, random.nextDouble(18))];
         random.nextBytes(data);
-        stored.add(new Stored(memory.store(Bytes.wrap(data)), Bytes.wrap(data)));
+        stored.add(new Stored(memory.store(data, data.length), Bytes.wrap(data)));
       } else {
         final Stored chosen = stored.remove(random.nextInt(stored.size()));
         assertThat(readAll(chosen.block())).isEqualTo(chosen.expected());
@@ -58,7 +58,7 @@ class OffHeapMemoryTest {
     for (final int length :
         List.of(0, 1, 63, 64, 65, OffHeapMemory.LARGEST_SLOT, OffHeapMemory.LARGEST_SLOT + 1)) {
       final Bytes value = Bytes.wrap(new byte[length]);
-      final OffHeapMemory.Block block = memory.store(value);
+      final OffHeapMemory.Block block = memory.store(value.array(), value.length());
       assertThat(readAll(block)).isEqualTo(value);
       assertThat(block.reservedBytes()).isGreaterThanOrEqualTo(length);
       block.free();
@@ -66,8 +66,20 @@ class OffHeapMemoryTest {
   }
 
   @Test
+  void nothing_beyond_a_string_can_be_reached() {
+    final OffHeapMemory.Block block = memory.store(new byte[10], 10);
+    memory.store(new byte[10], 10);
+    final Bytes two = Bytes.of("ab");
+    assertThatThrownBy(() -> block.byteAt(10)).isInstanceOf(IndexOutOfBoundsException.class);
+    assertThatThrownBy(() -> block.longAt(3)).isInstanceOf(IndexOutOfBoundsException.class);
+    assertThatThrownBy(() -> block.write(9, two)).isInstanceOf(IndexOutOfBoundsException.class);
+    assertThatThrownBy(() -> block.setByte(-1, (byte) 1))
+        .isInstanceOf(IndexOutOfBoundsException.class);
+  }
+
+  @Test
   void a_freed_string_can_be_neither_read_nor_freed_again() {
-    final OffHeapMemory.Block block = memory.store(Bytes.of("value"));
+    final OffHeapMemory.Block block = memory.store(new byte[5], 5);
     block.free();
     assertThatThrownBy(() -> readAll(block)).isInstanceOf(IllegalStateException.class);
     assertThatThrownBy(block::free).isInstanceOf(IllegalStateException.class);

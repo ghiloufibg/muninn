@@ -5,6 +5,7 @@ import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -12,6 +13,7 @@ import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.SequencedSet;
 import java.util.Set;
 
@@ -27,6 +29,8 @@ final class OffHeapMemory implements AutoCloseable {
   static final int REGION_BYTES = 1024 * 1024;
   static final int LARGEST_SLOT = REGION_BYTES / 8;
 
+  private static final ValueLayout.OfLong BIG_ENDIAN_LONG =
+      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN);
   private static final int SMALLEST_SLOT = 64;
   private static final int SLOT_ALIGNMENT = 8;
   private static final int MAX_SPARE_REGIONS = 8;
@@ -34,14 +38,25 @@ final class OffHeapMemory implements AutoCloseable {
 
   /** A stored byte string. Reading it after it was freed fails, rather than returning garbage. */
   final class Block {
-    private final int length;
+    private final int capacity;
+    private int length;
     private Region region;
     private final int slot;
 
-    private Block(final Region region, final int slot, final int length) {
+    private Block(final Region region, final int slot, final int length, final int capacity) {
       this.region = region;
       this.slot = slot;
       this.length = length;
+      this.capacity = capacity;
+    }
+
+    /** Adds zeros to the end if there is room for them. */
+    boolean growTo(final int newLength) {
+      if (newLength > capacity) {
+        return false;
+      }
+      length = newLength;
+      return true;
     }
 
     int length() {
@@ -54,11 +69,42 @@ final class OffHeapMemory implements AutoCloseable {
     }
 
     Bytes read(final int from, final int to) {
-      final Region source = requireRegion();
       final byte[] copy = new byte[to - from];
-      final long offset = (long) slot * source.slotBytes + from;
-      MemorySegment.copy(source.memory, ValueLayout.JAVA_BYTE, offset, copy, 0, copy.length);
+      read(from, copy, copy.length);
       return Bytes.wrap(copy);
+    }
+
+    void read(final int from, final byte[] target, final int count) {
+      MemorySegment.copy(
+          requireRegion().memory, ValueLayout.JAVA_BYTE, position(from, count), target, 0, count);
+    }
+
+    byte byteAt(final int index) {
+      return requireRegion().memory.get(ValueLayout.JAVA_BYTE, position(index, 1));
+    }
+
+    long longAt(final int index) {
+      return requireRegion().memory.get(BIG_ENDIAN_LONG, position(index, Long.BYTES));
+    }
+
+    void setByte(final int index, final byte value) {
+      requireRegion().memory.set(ValueLayout.JAVA_BYTE, position(index, 1), value);
+    }
+
+    void write(final int index, final Bytes content) {
+      MemorySegment.copy(
+          content.array(),
+          0,
+          requireRegion().memory,
+          ValueLayout.JAVA_BYTE,
+          position(index, content.length()),
+          content.length());
+    }
+
+    /** Checked, as the memory next to this string belongs to others. */
+    private long position(final int index, final int count) {
+      Objects.checkFromIndexSize(index, count, length);
+      return (long) slot * requireRegion().slotBytes + index;
     }
 
     void free() {
@@ -128,14 +174,15 @@ final class OffHeapMemory implements AutoCloseable {
     return usedBytes;
   }
 
-  Block store(final Bytes value) {
-    final int length = value.length();
+  /** Whatever follows the string itself must be zero, and is kept as room for it to grow. */
+  Block store(final byte[] content, final int length) {
+    final int capacity = content.length;
     final Region region;
-    if (length > LARGEST_SLOT) {
-      region = reserve(length);
-      region.divideInto(length);
+    if (capacity > LARGEST_SLOT) {
+      region = reserve(capacity);
+      region.divideInto(capacity);
     } else {
-      final int sizeClass = sizeClassOf(length);
+      final int sizeClass = sizeClassOf(capacity);
       final SequencedSet<Region> candidates = available.get(sizeClass);
       if (candidates.isEmpty()) {
         final Region fresh = spares.isEmpty() ? reserve(REGION_BYTES) : spares.pop();
@@ -149,14 +196,9 @@ final class OffHeapMemory implements AutoCloseable {
     }
     final int slot = region.freeSlots[--region.freeCount];
     MemorySegment.copy(
-        value.array(),
-        0,
-        region.memory,
-        ValueLayout.JAVA_BYTE,
-        (long) slot * region.slotBytes,
-        length);
+        content, 0, region.memory, ValueLayout.JAVA_BYTE, (long) slot * region.slotBytes, capacity);
     usedBytes += region.slotBytes;
-    return new Block(region, slot, length);
+    return new Block(region, slot, length, capacity);
   }
 
   @Override
