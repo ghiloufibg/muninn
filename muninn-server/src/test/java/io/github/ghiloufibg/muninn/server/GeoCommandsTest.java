@@ -62,6 +62,14 @@ class GeoCommandsTest {
     }
   }
 
+  /** Some builds of Redis round differently, and find nothing here. */
+  @Test
+  void a_place_is_within_any_distance_of_itself() {
+    client.run("GEOADD places 13.361389 38.115556 palermo 15.087269 37.502669 catania");
+    assertThat(client.run("GEOSEARCH places FROMMEMBER palermo BYRADIUS 0 m"))
+        .isEqualTo(Resp.array(Resp.bulk("palermo")));
+  }
+
   @Test
   void positions_are_returned_close_to_where_they_were_put() {
     client.run("GEOADD places 13.361389 38.115556 palermo");
