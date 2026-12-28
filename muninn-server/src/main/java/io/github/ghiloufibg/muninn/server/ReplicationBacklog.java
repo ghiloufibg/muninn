@@ -8,19 +8,23 @@ import java.util.Optional;
 final class ReplicationBacklog {
 
   private final byte[] ring;
+  private final long start;
   private long end;
 
-  ReplicationBacklog(final int capacity) {
+  /** The offset at which it starts belongs to the first byte that will be added. */
+  ReplicationBacklog(final int capacity, final long start) {
     this.ring = new byte[capacity];
+    this.start = start;
+    this.end = start;
   }
 
-  /** How many bytes were ever added, which is the offset of the next one. */
+  /** The offset of the next byte. */
   long end() {
     return end;
   }
 
   long size() {
-    return Math.min(end, ring.length);
+    return Math.min(end - start, ring.length);
   }
 
   void append(final byte[] data) {

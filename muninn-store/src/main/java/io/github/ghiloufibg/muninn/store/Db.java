@@ -234,14 +234,17 @@ public final class Db {
     void visit(Bytes key, RedisValue value, OptionalLong expiry);
   }
 
-  /** Visits every live key. The visitor must not modify this database. */
+  /**
+   * Visits every live key, and also expired ones that are only hidden, as whoever removes them has
+   * yet to do so. The visitor must not modify this database.
+   */
   public void forEach(final EntryVisitor visitor) {
     slots.forEach(
         (key, slot) -> {
           final Long expiry = expiries.isEmpty() ? null : expiries.get(key);
           if (expiry == null) {
             visitor.visit(key, slot.value, OptionalLong.empty());
-          } else if (!isDue(expiry)) {
+          } else if (keyspace.expiryMode() != ExpiryMode.REMOVE || !isDue(expiry)) {
             visitor.visit(key, slot.value, OptionalLong.of(expiry));
           }
         });

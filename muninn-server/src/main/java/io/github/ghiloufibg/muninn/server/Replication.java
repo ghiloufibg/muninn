@@ -1,8 +1,10 @@
 package io.github.ghiloufibg.muninn.server;
 
+import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnProtocolException;
+import io.github.ghiloufibg.muninn.persistence.ReplicationPosition;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
@@ -30,9 +32,6 @@ final class Replication {
 
     boolean isUp();
 
-    /** How much of the primary's history has been applied, or -1 before the first full copy. */
-    long offset();
-
     /** Starts over with a new connection, keeping the data. Must not block. */
     void reconnect();
 
@@ -53,6 +52,7 @@ final class Replication {
   private Optional<PrimaryLink> link = Optional.empty();
   private Optional<Failover> failover = Optional.empty();
   private boolean replica;
+  private boolean synchronizedBefore;
   private Session primary = new Session(NullReplyChannel.INSTANCE);
 
   Replication(
@@ -80,6 +80,7 @@ final class Replication {
   /** Keeps the data, but neither changes it nor follows anyone yet. */
   void awaitPrimary() {
     close();
+    synchronizedBefore = false;
     link = Optional.empty();
     becomeReplica();
   }
@@ -95,6 +96,7 @@ final class Replication {
 
   private void becomeReplica() {
     replica = true;
+    feed.startRelaying();
     executor.setReadOnly(true);
     keyspace.setExpiryMode(ExpiryMode.HIDE);
   }
@@ -104,6 +106,7 @@ final class Replication {
       return new Resp.SimpleString("OK Already connected to specified master");
     }
     close();
+    synchronizedBefore = false;
     becomeReplica();
     link = Optional.of(links.open(address, this));
     LOG.info("Following the primary at {}", address);
@@ -117,6 +120,7 @@ final class Replication {
       replica = false;
       executor.setReadOnly(false);
       keyspace.setExpiryMode(ExpiryMode.REMOVE);
+      feed.startWriting();
       LOG.info("No longer following a primary, and accepting writes");
     }
     return Resp.OK;
@@ -126,19 +130,29 @@ final class Replication {
     if (failover.isPresent() && !failover.get().isLeading()) {
       throw new MuninnCommandException("NOMASTERLINK", "this server is not the primary");
     }
-    if (link.isPresent() && link.get().offset() < 0) {
+    if (link.isPresent() && !synchronizedBefore) {
       throw new MuninnCommandException(
           "NOMASTERLINK", "this server has not copied the data of its own primary yet");
     }
     feed.attach(session, request);
   }
 
-  /** Replaces all data with the primary's. */
-  void load(final PrimaryLink source, final SnapshotFile snapshot, final String historyId) {
+  /** From where this server could continue, if the primary still has everything after that. */
+  Optional<ReplicationPosition> position(final PrimaryLink source) {
     requireCurrent(source);
-    if (historyId.equals(feed.historyId().toString())) {
-      throw new MuninnCommandException("a server cannot follow itself");
-    }
+    return feed.position();
+  }
+
+  /** Keeps the data, which the primary has confirmed to be part of its own history. */
+  void resume(final PrimaryLink source, final Optional<Bytes> historyId) {
+    requireCurrent(source);
+    historyId.ifPresent(feed::branchInto);
+  }
+
+  /** Replaces all data with the primary's. */
+  void load(
+      final PrimaryLink source, final SnapshotFile snapshot, final ReplicationPosition reached) {
+    requireCurrent(source);
     // Keys that have expired since the snapshot was taken wait for the primary to remove them.
     keyspace.setExpiryMode(ExpiryMode.IGNORE);
     try {
@@ -147,27 +161,57 @@ final class Replication {
       if (keyspace.databases().stream().allMatch(db -> db.size() == 0)) {
         failover.ifPresent(Failover::lostData);
       }
+      forgetPosition();
       throw failure;
     } finally {
       keyspace.setExpiryMode(ExpiryMode.HIDE);
-      feed.startNewHistory();
     }
-    mutationLog.startOver();
-    primary = new Session(NullReplyChannel.INSTANCE);
+    feed.continueFrom(reached);
+    try {
+      mutationLog.startOver();
+    } catch (final MuninnPersistenceException failure) {
+      // The log still holds other data, to which the next changes must not be added.
+      forgetPosition();
+      throw failure;
+    }
+  }
+
+  /** Called when the primary's changes make no sense here, so that everything is copied again. */
+  void distrustData(final PrimaryLink source) {
+    if (link.filter(source::equals).isPresent()) {
+      forgetPosition();
+    }
+  }
+
+  private void forgetPosition() {
+    synchronizedBefore = false;
+    feed.forgetPosition();
   }
 
   /** From now on every change arrives, on top of data that is complete. */
   void inSync(final PrimaryLink source) {
     requireCurrent(source);
+    synchronizedBefore = true;
+    primary = new Session(NullReplyChannel.INSTANCE);
+    feed.position().ifPresent(position -> primary.selectDatabase(position.database()));
     failover.ifPresent(manager -> manager.inSyncWith(source.address()));
   }
 
+  /** How much of the primary's history has been applied, or -1 before it is known to fit. */
   long linkOffset() {
-    return link.map(PrimaryLink::offset).orElse(-1L);
+    return synchronizedBefore ? feed.offset() : -1;
   }
 
-  /** Repeats what the primary did. Commands in one group take effect together. */
-  void apply(final PrimaryLink source, final List<List<CommandEngine.Request>> groups) {
+  /**
+   * Repeats what the primary did. Commands in one group take effect together.
+   *
+   * @param encoded the same commands as they arrived, for replicas of this server
+   * @return the offset reached
+   */
+  long apply(
+      final PrimaryLink source,
+      final List<List<CommandEngine.Request>> groups,
+      final byte[] encoded) {
     requireCurrent(source);
     keyspace.setExpiryMode(ExpiryMode.IGNORE);
     try {
@@ -175,6 +219,8 @@ final class Replication {
     } finally {
       keyspace.setExpiryMode(ExpiryMode.HIDE);
     }
+    feed.relay(encoded, primary.database());
+    return feed.offset();
   }
 
   void close() {
@@ -192,7 +238,7 @@ final class Replication {
           fields.put("master_host", current.address().host());
           fields.put("master_port", current.address().port());
           fields.put("master_link_status", current.isUp() ? "up" : "down");
-          fields.put("slave_repl_offset", current.offset());
+          fields.put("slave_repl_offset", linkOffset());
           fields.put("slave_read_only", 1);
         });
     failover.ifPresent(manager -> fields.putAll(manager.describe()));

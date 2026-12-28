@@ -7,6 +7,7 @@ import io.github.ghiloufibg.muninn.core.exception.MuninnTypeException;
 import io.github.ghiloufibg.muninn.persistence.AofReplayer;
 import io.github.ghiloufibg.muninn.persistence.AofRewriter;
 import io.github.ghiloufibg.muninn.persistence.AppendOnlyFile;
+import io.github.ghiloufibg.muninn.persistence.ReplicationPosition;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.command.ChangesData;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
@@ -18,6 +19,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,15 +30,24 @@ final class StorageLoader {
 
   private final Keyspace keyspace;
   private final CommandParser parser;
+  private Optional<ReplicationPosition> position = Optional.empty();
 
   StorageLoader(final Keyspace keyspace, final CommandParser parser) {
     this.keyspace = keyspace;
     this.parser = parser;
   }
 
+  /** Which part of a primary's history the restored data reflects, if that is known. */
+  Optional<ReplicationPosition> position() {
+    return position;
+  }
+
   void loadSnapshot(final SnapshotFile snapshot) {
     if (snapshot.exists()) {
-      snapshot.load(keyspace);
+      // Changes that a replica has missed may refer to keys that have expired in the meantime.
+      keyspace.setExpiryMode(ExpiryMode.IGNORE);
+      position = snapshot.load(keyspace);
+      keyspace.setExpiryMode(ExpiryMode.REMOVE);
       LOG.info("Loaded snapshot {}", snapshot.path());
     }
   }
@@ -48,18 +59,19 @@ final class StorageLoader {
   AppendOnlyFile openLog(final Path path, final SnapshotFile snapshot) {
     if (!Files.exists(path)) {
       loadSnapshot(snapshot);
-      return AppendOnlyFile.create(path, AofRewriter.encode(keyspace));
+      return AppendOnlyFile.create(path, AofRewriter.encode(keyspace, position));
     }
     final CommandDispatcher dispatcher = CommandDispatcher.forReplay(keyspace);
     final Session loader = new Session(NullReplyChannel.INSTANCE);
     keyspace.setExpiryMode(ExpiryMode.IGNORE);
-    final long validLength =
+    final AofReplayer.Outcome outcome =
         AofReplayer.replay(
             path, group -> group.forEach(command -> replay(dispatcher, loader, command)));
     keyspace.setExpiryMode(ExpiryMode.REMOVE);
-    warnIfTruncated(path, validLength);
+    position = outcome.position();
+    warnIfTruncated(path, outcome.validLength());
     LOG.info("Replayed append-only file {}", path);
-    return AppendOnlyFile.open(path, validLength);
+    return AppendOnlyFile.open(path, outcome.validLength());
   }
 
   private void replay(

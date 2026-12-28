@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Log of mutating commands in request form. Commands are buffered until {@link #flush}. Confined to
@@ -20,10 +21,11 @@ public final class AppendOnlyFile implements AutoCloseable {
   private static final int NO_DATABASE = -1;
   private static final Bytes SELECT = Bytes.of("SELECT");
 
-  /** Encoded commands plus the database a reader would have selected after them. */
+  /** Encoded commands plus what a reader would have taken from them for the ones that follow. */
   private static final class Output {
     private final RespEncoder encoder = new RespEncoder();
     private int database = NO_DATABASE;
+    private Optional<ReplicationPosition> position = Optional.empty();
 
     private void append(final int targetDatabase, final List<Bytes> command) {
       if (database != targetDatabase) {
@@ -31,6 +33,11 @@ public final class AppendOnlyFile implements AutoCloseable {
         database = targetDatabase;
       }
       encoder.encodeRequest(command);
+    }
+
+    private void append(final ReplicationPosition reached) {
+      encoder.encodeRequest(reached.toCommand(position));
+      position = Optional.of(reached);
     }
   }
 
@@ -79,6 +86,14 @@ public final class AppendOnlyFile implements AutoCloseable {
     pending.append(database, command);
     if (sinceRewrite != null) {
       sinceRewrite.append(database, command);
+    }
+  }
+
+  /** Notes which part of a primary's history everything appended so far amounts to. */
+  public void append(final ReplicationPosition reached) {
+    pending.append(reached);
+    if (sinceRewrite != null) {
+      sinceRewrite.append(reached);
     }
   }
 
@@ -173,10 +188,9 @@ public final class AppendOnlyFile implements AutoCloseable {
         size = newSize;
         syncedSize = newSize;
       }
-      // Whoever reads the new file has the same database selected as after these commands.
-      final int database = sinceRewrite.database;
-      pending = new Output();
-      pending.database = database;
+      // Whatever is appended next follows these commands in the new file.
+      pending = sinceRewrite;
+      pending.encoder.clear();
       sinceRewrite = null;
       previous.close();
     } catch (final IOException failure) {

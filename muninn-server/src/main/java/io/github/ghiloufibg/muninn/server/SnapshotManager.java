@@ -3,6 +3,7 @@ package io.github.ghiloufibg.muninn.server;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
 import io.github.ghiloufibg.muninn.persistence.ChunkedBuffer;
+import io.github.ghiloufibg.muninn.persistence.ReplicationPosition;
 import io.github.ghiloufibg.muninn.persistence.SnapshotEncoder;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
@@ -10,8 +11,10 @@ import io.github.ghiloufibg.muninn.store.Keyspace;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -30,6 +33,12 @@ final class SnapshotManager {
   private final Executor background;
   private final Executor executionThread;
 
+  /** What was saved, to be remembered once that has succeeded. */
+  private record Capture(
+      ChunkedBuffer content, long mutations, Optional<ReplicationPosition> position) {}
+
+  private Supplier<Optional<ReplicationPosition>> position = Optional::empty;
+  private Optional<ReplicationPosition> savedPosition = Optional.empty();
   private CompletableFuture<Void> backgroundSave = CompletableFuture.completedFuture(null);
   private boolean saving;
   private boolean lastSaveSucceeded = true;
@@ -53,17 +62,22 @@ final class SnapshotManager {
     this.savedMutations = keyspace.mutations();
   }
 
+  /** Lets snapshots say which part of a primary's history they amount to. */
+  void recordPositionsFrom(final Supplier<Optional<ReplicationPosition>> source) {
+    position = source;
+  }
+
   /** Blocks every client until the snapshot is on disk. */
   void saveNow() {
     if (saving) {
       throw alreadySaving();
     }
-    final long mutations = keyspace.mutations();
+    final Capture capture = capture();
     try {
-      file.write(capture());
-      finish(mutations, null);
+      file.write(capture.content());
+      finish(capture, null);
     } catch (final MuninnPersistenceException failure) {
-      finish(mutations, failure);
+      finish(capture, failure);
       throw failure;
     }
   }
@@ -73,13 +87,12 @@ final class SnapshotManager {
       throw alreadySaving();
     }
     saving = true;
-    final long mutations = keyspace.mutations();
-    final ChunkedBuffer content = capture();
+    final Capture capture = capture();
     backgroundSave =
         CompletableFuture.runAsync(
             () -> {
-              final MuninnPersistenceException failure = write(content);
-              executionThread.execute(() -> finish(mutations, failure));
+              final MuninnPersistenceException failure = write(capture.content());
+              executionThread.execute(() -> finish(capture, failure));
             },
             background);
   }
@@ -100,7 +113,7 @@ final class SnapshotManager {
         switch (mode) {
           case NEVER -> false;
           case ALWAYS -> true;
-          case IF_CONFIGURED -> savePoints.isEnabled() && unsavedMutations() > 0;
+          case IF_CONFIGURED -> savePoints.isEnabled() && hasUnsaved();
         };
     // A running save shares the temporary file, so it has to finish first.
     backgroundSave.join();
@@ -124,12 +137,18 @@ final class SnapshotManager {
     return fields;
   }
 
-  private ChunkedBuffer capture() {
+  /** A primary restarting with an outdated position would have to copy everything to replicas. */
+  private boolean hasUnsaved() {
+    return unsavedMutations() > 0 || !position.get().equals(savedPosition);
+  }
+
+  private Capture capture() {
     lastAttemptMillis = keyspace.clock().millis();
     final long start = System.nanoTime();
-    final ChunkedBuffer content = SnapshotEncoder.encode(keyspace);
+    final Optional<ReplicationPosition> reached = position.get();
+    final ChunkedBuffer content = SnapshotEncoder.encode(keyspace, reached);
     lastPause = Duration.ofNanos(System.nanoTime() - start);
-    return content;
+    return new Capture(content, keyspace.mutations(), reached);
   }
 
   private MuninnPersistenceException write(final ChunkedBuffer content) {
@@ -141,14 +160,15 @@ final class SnapshotManager {
     }
   }
 
-  private void finish(final long mutations, final MuninnPersistenceException failure) {
+  private void finish(final Capture capture, final MuninnPersistenceException failure) {
     saving = false;
     lastSaveSucceeded = failure == null;
     if (failure != null) {
       LOG.error("Snapshot failed", failure);
       return;
     }
-    savedMutations = mutations;
+    savedMutations = capture.mutations();
+    savedPosition = capture.position();
     lastSaveMillis = keyspace.clock().millis();
     LOG.info("Snapshot saved to {}", file.path());
   }

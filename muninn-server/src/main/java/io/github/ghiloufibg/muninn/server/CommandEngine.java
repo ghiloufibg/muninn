@@ -3,6 +3,7 @@ package io.github.ghiloufibg.muninn.server;
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.core.exception.MuninnPersistenceException;
+import io.github.ghiloufibg.muninn.persistence.ReplicationPosition;
 import io.github.ghiloufibg.muninn.protocol.ProtocolVersion;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
@@ -101,6 +102,7 @@ final class CommandEngine {
       final ServerConfig config,
       final SnapshotManager snapshots,
       final MutationLog mutationLog,
+      final Optional<ReplicationPosition> restored,
       final Links links,
       final LongSupplier nanoTime) {
     this.nanoTime = nanoTime;
@@ -139,6 +141,9 @@ final class CommandEngine {
     this.replication = new Replication(keyspace, executor, mutationLog, feed, links::openToPrimary);
     this.transactions = new Transactions(keyspace, executor);
     keyspace.onChange(this::onChange);
+    restored.ifPresent(feed::continueFrom);
+    mutationLog.recordPositionsFrom(feed::position);
+    snapshots.recordPositionsFrom(feed::position);
     config.replication().primary().ifPresent(replication::follow);
     this.failover =
         config
@@ -157,6 +162,9 @@ final class CommandEngine {
           replication.manageBy(manager);
           executor.requireQuorum(manager::mayWrite);
         });
+    if (!replication.isReplica()) {
+      feed.startWriting();
+    }
   }
 
   private final class ElectedRole implements Failover.Role {
@@ -353,8 +361,8 @@ final class CommandEngine {
   void tick() {
     expiryCycle.run(EXPIRY_BUDGET);
     snapshots.tick();
-    mutationLog.tick();
     feed.tick();
+    mutationLog.tick();
     failover.ifPresent(Failover::tick);
     endBatch();
   }

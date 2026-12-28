@@ -69,7 +69,13 @@ public final class MuninnServer implements AutoCloseable {
         new SnapshotManager(keyspace, snapshotFile, config.savePoints(), background, loop::submit);
     this.engine =
         new CommandEngine(
-            keyspace, config, snapshots, mutationLog, new ServerLinks(), System::nanoTime);
+            keyspace,
+            config,
+            snapshots,
+            mutationLog,
+            loader.position(),
+            new ServerLinks(),
+            System::nanoTime);
     this.serverSocket = new ServerSocket();
   }
 

@@ -5,7 +5,7 @@ high-throughput single-process database works. It is not a drop-in Redis replace
 
 ## Status
 
-Version 1.4. Every numbered milestone in the roadmap is implemented and tested.
+Version 1.5. Every numbered milestone in the roadmap is implemented and tested.
 
 ## Getting started
 
@@ -66,8 +66,16 @@ tls-ca-cert-file /etc/muninn/ca.crt
 
 If the primary fails, `REPLICAOF NO ONE` makes a replica accept writes. Replication is asynchronous,
 so writes acknowledged just before the failure can be missing. `WAIT 1 1000` waits up to a second
-until one replica has everything written so far. After a short interruption a replica only fetches
-what it missed, as long as that still fits in the primary's `repl-backlog-size`.
+until one replica has everything written so far.
+
+A replica that was disconnected or restarted only fetches what it missed, and so does one that
+switches to a promoted replica. This needs a snapshot or an append-only file to restart from, and the
+missed changes must still fit in the primary's `repl-backlog-size`. In every other case it copies all
+data again, as does a former primary holding writes that nobody else received.
+`INFO replication` counts both kinds as `sync_partial_ok` and `sync_full`.
+
+Servers with versions 1.4 and 1.5 can replicate each other, so they can be upgraded one by one. Going
+back is not possible with the same files, as 1.4 cannot read those written during replication.
 
 ### Automatic failover
 
@@ -164,6 +172,7 @@ subscriber that falls too far behind is disconnected.
 | **M17** (done) | Automatic failover |
 | **M18** (done) | Streams and consumer groups |
 | **M19** (done) | Bitmaps, HyperLogLog, geo and diagnostics |
+| **M20** (done) | Partial resync after restarts and failovers |
 
 ## Design decisions
 
@@ -173,6 +182,9 @@ subscriber that falls too far behind is disconnected.
   one go, and only then answered. This is what makes `appendfsync always` affordable.
 - **Logs hold effects, not requests.** Relative expiries become absolute, `SPOP` becomes `SREM`, and
   expired or evicted keys become `DEL`, so replaying gives the same state at any later time.
+- **All copies share one history.** Replicas pass the primary's stream on unchanged, so an offset
+  means the same on every server. It is stored with the data it belongs to. A new primary starts a
+  new history from there, so changes that only the old one had can never be mistaken for its own.
 - **Replicas receive that same log.** They repeat it on their own execution thread and never expire
   keys themselves. They hide expired ones and wait for the primary's `DEL`, so the copies cannot
   disagree about when a key went away.
@@ -189,8 +201,7 @@ subscriber that falls too far behind is disconnected.
 ### Differences from Redis
 
 - No Lua, clustering or per-user access rules.
-- Replication uses its own protocol, so Redis and Muninn cannot replicate each other. A restarted
-  replica always copies everything again.
+- Replication uses its own protocol, so Redis and Muninn cannot replicate each other.
 - `CLIENT` has no tracking, `CLIENT LIST` leaves out the fields on buffers, and `CLIENT UNPAUSE` also
   works while everything is paused. Notifications cover neither missed nor new keys (`m` and `n`).
 - Every write to a bitmap copies the whole string, as strings never change in place. At 1 MB that

@@ -2,6 +2,7 @@ package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.persistence.ChunkedBuffer;
+import io.github.ghiloufibg.muninn.persistence.ReplicationPosition;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.ProtocolVersion;
 import io.github.ghiloufibg.muninn.protocol.Resp;
@@ -14,7 +15,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -40,6 +43,7 @@ final class EngineHarness {
               Runnable::run,
               Runnable::run),
           new RecordingLog(),
+          Optional.empty(),
           new NoLinks(),
           () -> readClock().toEpochMilli() * 1_000_000);
 
@@ -184,6 +188,9 @@ final class EngineHarness {
       log.add(
           database + " " + command.stream().map(Bytes::toString).collect(Collectors.joining(" ")));
     }
+
+    @Override
+    public void recordPositionsFrom(final Supplier<Optional<ReplicationPosition>> position) {}
 
     @Override
     public void flush() {}

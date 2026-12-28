@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 /** Decodes the body of a snapshot whose checksum has already been verified. */
@@ -35,8 +36,8 @@ final class SnapshotReader {
     this.keyspace = keyspace;
   }
 
-  void read() throws IOException {
-    readHeader();
+  Optional<ReplicationPosition> read() throws IOException {
+    final Optional<ReplicationPosition> position = readHeader();
     Db db = null;
     int marker = input.readUnsignedByte();
     while (marker != SnapshotFormat.END) {
@@ -49,18 +50,22 @@ final class SnapshotReader {
       }
       marker = input.readUnsignedByte();
     }
+    return position;
   }
 
-  private void readHeader() throws IOException {
+  private Optional<ReplicationPosition> readHeader() throws IOException {
     final byte[] magic = new byte[SnapshotFormat.MAGIC.length];
     input.readFully(magic);
     if (!Arrays.equals(magic, SnapshotFormat.MAGIC)) {
       throw new MuninnPersistenceException("not a Muninn snapshot");
     }
     final int version = input.readUnsignedByte();
-    if (version != SnapshotFormat.VERSION) {
-      throw new MuninnPersistenceException("unsupported snapshot version " + version);
-    }
+    return switch (version) {
+      case SnapshotFormat.VERSION -> Optional.empty();
+      case SnapshotFormat.VERSION_WITH_POSITION ->
+          Optional.of(new ReplicationPosition(readBytes(), input.readLong(), readSize()));
+      default -> throw new MuninnPersistenceException("unsupported snapshot version " + version);
+    };
   }
 
   private Db selectDatabase() throws IOException {

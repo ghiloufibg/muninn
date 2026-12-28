@@ -15,6 +15,7 @@ import io.github.ghiloufibg.muninn.store.ScoredMember;
 import io.github.ghiloufibg.muninn.store.StreamEntry;
 import io.github.ghiloufibg.muninn.store.StreamGroup;
 import java.nio.ByteBuffer;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
@@ -28,12 +29,29 @@ public final class SnapshotEncoder {
   private SnapshotEncoder() {}
 
   public static ChunkedBuffer encode(final Keyspace keyspace) {
+    return encode(keyspace, Optional.empty());
+  }
+
+  /** The position is the one that the keyspace has reached. */
+  public static ChunkedBuffer encode(
+      final Keyspace keyspace, final Optional<ReplicationPosition> position) {
     final SnapshotEncoder encoder = new SnapshotEncoder();
     encoder.output.write(SnapshotFormat.MAGIC, 0, SnapshotFormat.MAGIC.length);
-    encoder.output.write(SnapshotFormat.VERSION);
+    if (position.isPresent()) {
+      encoder.output.write(SnapshotFormat.VERSION_WITH_POSITION);
+      encoder.writePosition(position.get());
+    } else {
+      encoder.output.write(SnapshotFormat.VERSION);
+    }
     keyspace.databases().stream().filter(db -> db.size() > 0).forEach(encoder::writeDatabase);
     encoder.output.write(SnapshotFormat.END);
     return encoder.output;
+  }
+
+  private void writePosition(final ReplicationPosition position) {
+    writeBytes(position.historyId());
+    writeLong(position.offset());
+    writeSize(position.database());
   }
 
   private void writeDatabase(final Db db) {

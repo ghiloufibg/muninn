@@ -14,6 +14,7 @@ import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Optional;
 import java.util.zip.CRC32C;
 
 /** A snapshot on disk. */
@@ -95,12 +96,15 @@ public final class SnapshotFile {
     }
   }
 
-  /** Loads into an empty keyspace. The whole file is verified before anything is loaded. */
-  public void load(final Keyspace keyspace) {
+  /**
+   * Loads into an empty keyspace. The whole file is verified before anything is loaded. Returns the
+   * replication position that the data has reached, if there is one.
+   */
+  public Optional<ReplicationPosition> load(final Keyspace keyspace) {
     try {
       final long bodyLength = verify();
       try (DataInputStream input = open()) {
-        new SnapshotReader(input, bodyLength, keyspace).read();
+        return new SnapshotReader(input, bodyLength, keyspace).read();
       }
     } catch (final EOFException _) {
       throw corrupt("it ends too early");

@@ -7,14 +7,17 @@ import io.github.ghiloufibg.muninn.persistence.AofRewriter;
 import io.github.ghiloufibg.muninn.persistence.AppendOnlyFile;
 import io.github.ghiloufibg.muninn.persistence.ChunkedBuffer;
 import io.github.ghiloufibg.muninn.persistence.FsyncPolicy;
+import io.github.ghiloufibg.muninn.persistence.ReplicationPosition;
 import io.github.ghiloufibg.muninn.store.Keyspace;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,6 +37,9 @@ final class AofManager implements MutationLog {
   private final long minimumRewriteSize;
 
   private FsyncPolicy policy;
+  private Supplier<Optional<ReplicationPosition>> position = Optional::empty;
+  private Optional<ReplicationPosition> recordedPosition = Optional.empty();
+  private boolean changedSincePosition;
   private boolean writable = true;
   private boolean rewriting;
   private long rewriteNumber;
@@ -65,10 +71,19 @@ final class AofManager implements MutationLog {
   @Override
   public void append(final int database, final List<Bytes> command) {
     file.append(database, command);
+    changedSincePosition = true;
+  }
+
+  @Override
+  public void recordPositionsFrom(final Supplier<Optional<ReplicationPosition>> source) {
+    position = source;
   }
 
   @Override
   public void flush() {
+    if (changedSincePosition) {
+      recordPosition();
+    }
     if (writable) {
       tryFlush();
     }
@@ -76,6 +91,8 @@ final class AofManager implements MutationLog {
 
   @Override
   public void tick() {
+    // It also moves without changes to the data, but not often enough to matter in between.
+    recordPosition();
     if (!writable) {
       tryFlush();
     }
@@ -104,7 +121,7 @@ final class AofManager implements MutationLog {
     }
     rewriting = true;
     final long number = ++rewriteNumber;
-    final ChunkedBuffer content = AofRewriter.encode(keyspace);
+    final ChunkedBuffer content = AofRewriter.encode(keyspace, position.get());
     file.beginRewrite();
     backgroundRewrite =
         CompletableFuture.runAsync(
@@ -121,7 +138,10 @@ final class AofManager implements MutationLog {
     backgroundRewrite.join();
     rewriteNumber++;
     rewriting = false;
-    file.startOver(AofRewriter.encode(keyspace));
+    final Optional<ReplicationPosition> reached = position.get();
+    file.startOver(AofRewriter.encode(keyspace, reached));
+    recordedPosition = reached;
+    changedSincePosition = false;
     sizeAfterRewrite = file.size();
   }
 
@@ -144,10 +164,20 @@ final class AofManager implements MutationLog {
     if (rewriting) {
       file.abandonRewrite();
     }
+    recordPosition();
     try {
       file.close();
     } catch (final MuninnPersistenceException failure) {
       LOG.error("Could not write the last commands to the append-only file", failure);
+    }
+  }
+
+  private void recordPosition() {
+    final Optional<ReplicationPosition> reached = position.get();
+    if (changedSincePosition || !reached.equals(recordedPosition)) {
+      reached.ifPresent(file::append);
+      recordedPosition = reached;
+      changedSincePosition = false;
     }
   }
 

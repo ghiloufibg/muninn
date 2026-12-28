@@ -1,8 +1,11 @@
 package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
+import io.github.ghiloufibg.muninn.persistence.ReplicationPosition;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Receives every change to the keyspace as a command that reproduces it exactly, whenever it is
@@ -11,6 +14,9 @@ import java.util.Map;
 interface MutationLog extends AutoCloseable {
 
   void append(int database, List<Bytes> command);
+
+  /** Lets the log note which part of a primary's history its content amounts to. */
+  void recordPositionsFrom(Supplier<Optional<ReplicationPosition>> position);
 
   /**
    * Runs before the replies of a batch are sent. Throws only if those replies must not be sent,

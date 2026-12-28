@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Optional;
 import java.util.Random;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,6 +47,20 @@ class SnapshotFileTest {
     file.load(loaded);
 
     assertThat(Keyspaces.contents(loaded)).isEmpty();
+  }
+
+  @Test
+  void a_replication_position_is_kept_with_the_data() {
+    final ReplicationPosition position =
+        new ReplicationPosition(Bytes.of("history"), 5_000_000_000L, 300);
+    file.write(SnapshotEncoder.encode(Keyspaces.varied(), Optional.of(position)));
+    final Keyspace loaded = Keyspaces.empty();
+
+    assertThat(file.load(loaded)).contains(position);
+    assertThat(Keyspaces.contents(loaded)).isEqualTo(Keyspaces.contents(Keyspaces.varied()));
+
+    file.write(SnapshotEncoder.encode(Keyspaces.empty()));
+    assertThat(file.load(Keyspaces.empty())).isEmpty();
   }
 
   @Test

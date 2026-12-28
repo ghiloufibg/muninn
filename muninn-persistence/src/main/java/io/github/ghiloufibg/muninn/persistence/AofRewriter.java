@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 /** Derives the shortest log that recreates the current keyspace, on the execution thread. */
@@ -36,9 +37,12 @@ public final class AofRewriter {
 
   private AofRewriter() {}
 
-  public static ChunkedBuffer encode(final Keyspace keyspace) {
+  /** The position is the one that the keyspace has reached. */
+  public static ChunkedBuffer encode(
+      final Keyspace keyspace, final Optional<ReplicationPosition> position) {
     final AofRewriter rewriter = new AofRewriter();
     keyspace.databases().stream().filter(db -> db.size() > 0).forEach(rewriter::writeDatabase);
+    position.ifPresent(reached -> rewriter.write(reached.toCommand(Optional.empty())));
     rewriter.drain();
     return rewriter.output;
   }

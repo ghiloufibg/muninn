@@ -19,20 +19,27 @@ public final class AofReplayer {
 
   private static final int READ_BUFFER = 256 * 1024;
 
+  /**
+   * @param validLength the length of the part that was replayed, where appending may resume
+   * @param position absent if anything changed after it was last recorded
+   */
+  public record Outcome(long validLength, Optional<ReplicationPosition> position) {}
+
   private final Path path;
   private final Consumer<List<List<Bytes>>> executor;
+  private Optional<ReplicationPosition> lastPosition = Optional.empty();
+  private boolean changedSince;
 
   private AofReplayer(final Path path, final Consumer<List<List<Bytes>>> executor) {
     this.path = path;
     this.executor = executor;
   }
 
-  /** Returns the length of the part that was replayed, which is where appending may resume. */
-  public static long replay(final Path path, final Consumer<List<List<Bytes>>> executor) {
+  public static Outcome replay(final Path path, final Consumer<List<List<Bytes>>> executor) {
     return new AofReplayer(path, executor).run();
   }
 
-  private long run() {
+  private Outcome run() {
     final CommandLogDecoder decoder = new CommandLogDecoder();
     try (InputStream input = Files.newInputStream(path)) {
       final byte[] buffer = new byte[READ_BUFFER];
@@ -42,7 +49,7 @@ public final class AofReplayer {
         replayDecoded(decoder);
         count = input.read(buffer);
       }
-      return decoder.completeBytes();
+      return new Outcome(decoder.completeBytes(), changedSince ? Optional.empty() : lastPosition);
     } catch (final IOException failure) {
       throw new MuninnPersistenceException("could not read " + path, failure);
     } catch (final MuninnProtocolException damage) {
@@ -54,8 +61,18 @@ public final class AofReplayer {
   private void replayDecoded(final CommandLogDecoder decoder) {
     Optional<List<List<Bytes>>> group = decoder.next();
     while (group.isPresent()) {
-      executor.accept(group.get());
+      replay(group.get());
       group = decoder.next();
+    }
+  }
+
+  private void replay(final List<List<Bytes>> group) {
+    if (group.size() == 1 && ReplicationPosition.isPosition(group.getFirst())) {
+      lastPosition = Optional.of(ReplicationPosition.fromCommand(group.getFirst(), lastPosition));
+      changedSince = false;
+    } else {
+      executor.accept(group);
+      changedSince = true;
     }
   }
 }

@@ -2,6 +2,7 @@ package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.persistence.ChunkedBuffer;
+import io.github.ghiloufibg.muninn.persistence.ReplicationPosition;
 import io.github.ghiloufibg.muninn.persistence.SnapshotEncoder;
 import io.github.ghiloufibg.muninn.persistence.SnapshotFile;
 import io.github.ghiloufibg.muninn.protocol.Resp;
@@ -20,8 +21,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * The primary's side of replication: a stream of every change, which each replica receives after a
- * snapshot. Costs nothing until the first replica shows up. Confined to the execution thread.
+ * The stream of every change, which each replica receives after a snapshot. A primary writes it. A
+ * replica passes it on unchanged, so that all servers agree on what an offset means, whichever of
+ * them becomes the primary. Costs a primary nothing until its first replica shows up. Confined to
+ * the execution thread.
  */
 final class ReplicationFeed {
 
@@ -30,6 +33,11 @@ final class ReplicationFeed {
   private static final int PINGS_PER_TIMEOUT = 6;
   private static final Bytes SELECT = Bytes.of("SELECT");
   private static final List<Bytes> PING = List.of(Bytes.of("PING"));
+  private static final List<Bytes> MULTI = List.of(Bytes.of("MULTI"));
+  private static final List<Bytes> EXEC = List.of(Bytes.of("EXEC"));
+
+  /** The history that the current one branched off from. Both are the same up to that point. */
+  private record Ancestor(Bytes historyId, long end, int database) {}
 
   private static final class Replica {
     private long acknowledgedOffset;
@@ -45,7 +53,11 @@ final class ReplicationFeed {
   private final RespEncoder pending = new RespEncoder();
 
   private Bytes historyId = newHistoryId();
+  private Optional<Ancestor> ancestor = Optional.empty();
+  // Absent while nobody could know this history, in which case it is not kept track of.
   private ReplicationBacklog backlog;
+  private boolean relaying;
+  private boolean insideTransaction;
   private int selectedDatabase = NO_DATABASE;
   private long lastPingNanos;
   private long fullSyncs;
@@ -64,13 +76,81 @@ final class ReplicationFeed {
     this.deliveries = deliveries;
   }
 
-  Bytes historyId() {
-    return historyId;
+  /**
+   * What the keyspace reflects right now, or nothing if that has no name, as in the middle of a
+   * transaction.
+   */
+  Optional<ReplicationPosition> position() {
+    return backlog == null || insideTransaction
+        ? Optional.empty()
+        : Optional.of(new ReplicationPosition(historyId, offset(), Math.max(selectedDatabase, 0)));
+  }
+
+  /** Continues where a restored keyspace left off. */
+  void continueFrom(final ReplicationPosition position) {
+    historyId = position.historyId();
+    ancestor = Optional.empty();
+    backlog = new ReplicationBacklog(backlogBytes, position.offset());
+    pending.clear();
+    selectedDatabase = position.database();
+    dropAll();
+  }
+
+  /** From now on this server repeats another one's changes and makes none of its own. */
+  void startRelaying() {
+    relaying = true;
+    // Nothing has happened since this history branched off, so the original one still applies.
+    if (backlog != null && replicas.isEmpty()) {
+      ancestor
+          .filter(origin -> origin.end() == offset())
+          .ifPresent(
+              origin -> {
+                historyId = origin.historyId();
+                selectedDatabase = origin.database();
+                ancestor = Optional.empty();
+              });
+    }
+  }
+
+  /**
+   * From now on this server makes its own changes. They need a new history, as others may go on
+   * with the old one or know more of it.
+   */
+  void startWriting() {
+    relaying = false;
+    branchInto(newHistoryId());
+    selectedDatabase = NO_DATABASE;
+  }
+
+  /** Goes on under the name that the primary uses for the same data. */
+  void branchInto(final Bytes newId) {
+    if (backlog == null || newId.equals(historyId)) {
+      return;
+    }
+    ancestor = Optional.of(new Ancestor(historyId, offset(), selectedDatabase));
+    historyId = newId;
+    // They miss nothing, and learn the new name when they reconnect.
+    dropAll();
+  }
+
+  /** Called when the keyspace no longer corresponds to any position. */
+  void forgetPosition() {
+    historyId = newHistoryId();
+    ancestor = Optional.empty();
+    backlog = null;
+    pending.clear();
+    selectedDatabase = NO_DATABASE;
+    dropAll();
   }
 
   void append(final int database, final List<Bytes> command) {
-    if (backlog == null) {
+    if (backlog == null || relaying) {
       return;
+    }
+    if (command.equals(MULTI)) {
+      insideTransaction = true;
+    } else if (command.equals(EXEC)) {
+      insideTransaction = false;
     }
     if (database != selectedDatabase) {
       pending.encodeRequest(List.of(SELECT, Bytes.of(database)));
@@ -86,6 +166,17 @@ final class ReplicationFeed {
     final byte[] commands = new byte[pending.length()];
     pending.contents().get(commands);
     pending.clear();
+    send(commands);
+  }
+
+  /** Passes on changes that were just repeated here, after which a database is selected. */
+  void relay(final byte[] commands, final int database) {
+    flush();
+    selectedDatabase = database;
+    send(commands);
+  }
+
+  private void send(final byte[] commands) {
     backlog.append(commands);
     replicas
         .keySet()
@@ -100,20 +191,24 @@ final class ReplicationFeed {
   /** Turns a client into a replica, sending it either what it missed or everything. */
   void attach(final Session session, final ReplicationCommand.Synchronize request) {
     if (backlog == null) {
-      backlog = new ReplicationBacklog(backlogBytes);
+      backlog = new ReplicationBacklog(backlogBytes, 0);
       lastPingNanos = nanoTime.getAsLong();
     }
     // Everything up to here is either in the snapshot or in what is sent from the backlog.
     flush();
     final Optional<byte[]> missed =
-        request.historyId().equals(historyId) ? backlog.since(request.offset()) : Optional.empty();
+        sharesHistory(request) ? backlog.since(request.offset()) : Optional.empty();
     final ReplyChannel replies = session.replies();
     if (missed.isPresent()) {
       partialSyncs++;
-      deliveries.accept(() -> replies.reply(new Resp.SimpleString("CONTINUE")));
+      final Resp header = new Resp.SimpleString("CONTINUE " + historyId);
+      deliveries.accept(() -> replies.reply(header));
       deliveries.accept(() -> replies.stream(missed.get()));
     } else {
       fullSyncs++;
+      if (!relaying) {
+        selectedDatabase = NO_DATABASE;
+      }
       final ChunkedBuffer snapshot = SnapshotEncoder.encode(keyspace);
       final Resp header =
           new Resp.SimpleString(
@@ -122,15 +217,23 @@ final class ReplicationFeed {
                   + " "
                   + backlog.end()
                   + " "
-                  + SnapshotFile.transferSize(snapshot));
+                  + SnapshotFile.transferSize(snapshot)
+                  + (selectedDatabase > 0 ? " " + selectedDatabase : ""));
       deliveries.accept(() -> replies.reply(header));
       deliveries.accept(() -> replies.sendSnapshot(snapshot));
-      selectedDatabase = NO_DATABASE;
     }
     final Replica replica = new Replica();
     replica.lastSeenNanos = nanoTime.getAsLong();
     replicas.put(session, replica);
     LOG.info("A replica connected and gets {}", missed.isPresent() ? "what it missed" : "all data");
+  }
+
+  private boolean sharesHistory(final ReplicationCommand.Synchronize request) {
+    return request.historyId().equals(historyId)
+        || ancestor
+            .filter(origin -> origin.historyId().equals(request.historyId()))
+            .filter(origin -> request.offset() <= origin.end())
+            .isPresent();
   }
 
   void acknowledge(final Session session, final long offset) {
@@ -151,7 +254,7 @@ final class ReplicationFeed {
 
   /** Replicas answer a ping at once, rather than with their next regular report. */
   void requestAcknowledgements() {
-    if (!replicas.isEmpty()) {
+    if (!replicas.isEmpty() && !relaying) {
       pending.encodeRequest(PING);
     }
   }
@@ -168,7 +271,7 @@ final class ReplicationFeed {
     if (replicas.isEmpty()) {
       return;
     }
-    if (now - lastPingNanos >= timeout.toNanos() / PINGS_PER_TIMEOUT) {
+    if (!relaying && now - lastPingNanos >= timeout.toNanos() / PINGS_PER_TIMEOUT) {
       lastPingNanos = now;
       pending.encodeRequest(PING);
     }
@@ -178,15 +281,6 @@ final class ReplicationFeed {
         drop(entry.getKey());
       }
     }
-  }
-
-  /** Forgets the past after the data was replaced, so that every replica starts over. */
-  void startNewHistory() {
-    historyId = newHistoryId();
-    backlog = null;
-    pending.clear();
-    selectedDatabase = NO_DATABASE;
-    List.copyOf(replicas.keySet()).forEach(this::drop);
   }
 
   Map<String, Object> describe() {
@@ -202,13 +296,19 @@ final class ReplicationFeed {
               + Duration.ofNanos(now - replica.lastSeenNanos).toSeconds());
     }
     fields.put("master_replid", historyId);
+    fields.put("master_replid2", ancestor.map(origin -> origin.historyId().toString()).orElse(""));
     fields.put("master_repl_offset", offset());
+    fields.put("second_repl_offset", ancestor.map(Ancestor::end).orElse(-1L));
     fields.put("repl_backlog_active", backlog == null ? 0 : 1);
     fields.put("repl_backlog_size", backlogBytes);
     fields.put("repl_backlog_histlen", backlog == null ? 0 : backlog.size());
     fields.put("sync_full", fullSyncs);
     fields.put("sync_partial_ok", partialSyncs);
     return fields;
+  }
+
+  private void dropAll() {
+    List.copyOf(replicas.keySet()).forEach(this::drop);
   }
 
   private void drop(final Session session) {

@@ -1,13 +1,15 @@
 package io.github.ghiloufibg.muninn.persistence;
 
 /**
- * File layout: magic, version, then per database a header and its entries, then an end marker and a
- * CRC-32C of everything before it. Sizes are variable-length integers.
+ * File layout: magic, version, the replication position if the version says so, then per database a
+ * header and its entries, then an end marker and a CRC-32C of everything before it. Sizes are
+ * variable-length integers.
  */
 final class SnapshotFormat {
 
   static final byte[] MAGIC = {'M', 'U', 'N', 'I', 'N', 'N'};
   static final int VERSION = 1;
+  static final int VERSION_WITH_POSITION = 2;
   static final int CHECKSUM_BYTES = Integer.BYTES;
 
   static final int TYPE_STRING = 0;

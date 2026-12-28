@@ -349,6 +349,10 @@ class ReplicationTest {
   }
 
   private void awaitInSync(final MuninnClient reader) {
+    awaitInSync(reader, writer);
+  }
+
+  static void awaitInSync(final MuninnClient reader, final MuninnClient writer) {
     await(
         () ->
             info(reader, "master_link_status").equals("up")

@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
@@ -55,7 +56,8 @@ class AppendOnlyFileTest {
       Files.write(path, Arrays.copyOf(intact, intact.length - cut));
       final List<String> commands = new ArrayList<>();
       final long validLength =
-          AofReplayer.replay(path, group -> group.forEach(command -> commands.add(text(command))));
+          AofReplayer.replay(path, group -> group.forEach(command -> commands.add(text(command))))
+              .validLength();
 
       assertThat(commands).containsExactly("SELECT 0", "SET a 1");
       assertThat(validLength).isEqualTo(intact.length - lastCommand);
@@ -65,7 +67,8 @@ class AppendOnlyFileTest {
   @Test
   void appending_resumes_after_the_last_complete_command() throws IOException {
     Files.writeString(path, "*2\r\n$3\r\nDEL\r\n$1\r\na\r\n*2\r\n$3\r\nDE");
-    try (AppendOnlyFile file = AppendOnlyFile.open(path, AofReplayer.replay(path, c -> {}))) {
+    try (AppendOnlyFile file =
+        AppendOnlyFile.open(path, AofReplayer.replay(path, c -> {}).validLength())) {
       file.append(1, command("DEL b"));
     }
 
@@ -81,7 +84,8 @@ class AppendOnlyFileTest {
     Files.writeString(path, "*2\r\n$3\r\nDEL\r\n$1\r\nz\r\n" + complete);
     final List<String> commands = new ArrayList<>();
     final long validLength =
-        AofReplayer.replay(path, group -> group.forEach(command -> commands.add(text(command))));
+        AofReplayer.replay(path, group -> group.forEach(command -> commands.add(text(command))))
+            .validLength();
     assertThat(commands).containsExactly("DEL z");
     assertThat(validLength).isEqualTo(Files.size(path) - complete.length());
   }
@@ -155,6 +159,76 @@ class AppendOnlyFileTest {
 
     assertThatThrownBy(file::flush).isInstanceOf(MuninnPersistenceException.class);
     assertThatThrownBy(file::flush).isInstanceOf(MuninnPersistenceException.class);
+  }
+
+  @Test
+  void a_replication_position_holds_until_something_else_follows() throws IOException {
+    final ReplicationPosition first = new ReplicationPosition(Bytes.of("history"), 10, 0);
+    final ReplicationPosition moved = new ReplicationPosition(Bytes.of("history"), 20, 0);
+    final ReplicationPosition elsewhere = new ReplicationPosition(Bytes.of("history"), 30, 3);
+    try (AppendOnlyFile file = AppendOnlyFile.create(path, new ChunkedBuffer())) {
+      for (final ReplicationPosition position : List.of(first, moved, elsewhere)) {
+        file.append(0, command("SET a " + position.offset()));
+        file.append(position);
+      }
+      file.flush();
+      assertThat(position()).contains(elsewhere);
+
+      file.append(first);
+      file.beginRewrite();
+      AppendOnlyFile.writeRewrite(path, new ChunkedBuffer());
+      file.append(moved);
+      file.completeRewrite();
+      assertThat(position()).contains(moved);
+      file.append(elsewhere);
+      file.append(0, command("SET a 1"));
+      file.flush();
+      assertThat(position()).isEmpty();
+    }
+  }
+
+  @Test
+  void a_log_cut_off_anywhere_has_the_position_of_what_is_left() throws IOException {
+    try (AppendOnlyFile file = AppendOnlyFile.create(path, new ChunkedBuffer())) {
+      for (int i = 1; i <= 3; i++) {
+        file.append(0, command("INCR a"));
+        file.append(new ReplicationPosition(Bytes.of("history"), i, 0));
+      }
+    }
+    final byte[] intact = Files.readAllBytes(path);
+    for (int length = 0; length <= intact.length; length++) {
+      Files.write(path, Arrays.copyOf(intact, length));
+      final List<String> commands = new ArrayList<>();
+      final Optional<ReplicationPosition> position =
+          AofReplayer.replay(path, group -> group.forEach(each -> commands.add(text(each))))
+              .position();
+      commands.remove("SELECT 0");
+      position.ifPresent(reached -> assertThat(commands).hasSize((int) reached.offset()));
+    }
+  }
+
+  @Test
+  void a_damaged_position_is_reported() throws IOException {
+    for (final String damaged : List.of("REPLPOS 5", "REPLPOS", "REPLPOS x h 0", "REPLPOS 5 h")) {
+      Files.writeString(path, encoded(damaged));
+      assertThatThrownBy(this::position)
+          .isInstanceOf(MuninnPersistenceException.class)
+          .hasMessageContaining("position");
+    }
+  }
+
+  private static String encoded(final String command) {
+    final String[] words = command.split(" ");
+    return "*"
+        + words.length
+        + "\r\n"
+        + Stream.of(words)
+            .map(word -> "$" + word.length() + "\r\n" + word + "\r\n")
+            .collect(Collectors.joining());
+  }
+
+  private Optional<ReplicationPosition> position() {
+    return AofReplayer.replay(path, group -> {}).position();
   }
 
   private List<String> replay() {
