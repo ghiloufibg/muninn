@@ -41,8 +41,12 @@ public sealed interface StreamCommand extends Command {
       Bytes key, StreamId id, OptionalLong entriesAdded, Optional<StreamId> maxDeletedId)
       implements StreamCommand, ChangesData {}
 
-  /** Where to read from. An empty position means only what is new. */
-  record Source(Bytes key, Optional<StreamId> after) {}
+  /**
+   * Where to read from. An empty position means only what is new.
+   *
+   * @param startsWithLast whether to return the last entry if there is one
+   */
+  record Source(Bytes key, Optional<StreamId> after, boolean startsWithLast) {}
 
   /**
    * How long to wait if there is nothing to read.
@@ -163,6 +167,7 @@ public sealed interface StreamCommand extends Command {
    * Written to logs and replicas in place of commands whose effect depends on the time.
    *
    * @param entriesRead negative if unknown
+   * @param lastActive negative if never
    */
   record RestoreGroup(
       Bytes key,
@@ -171,6 +176,7 @@ public sealed interface StreamCommand extends Command {
       long entriesRead,
       Bytes consumer,
       long lastSeen,
+      long lastActive,
       List<Delivery> deliveries)
       implements StreamCommand, ChangesData {}
 }

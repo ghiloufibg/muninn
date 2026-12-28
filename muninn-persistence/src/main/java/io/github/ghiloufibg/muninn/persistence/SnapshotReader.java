@@ -150,6 +150,7 @@ final class SnapshotReader {
     for (int remaining = readSize(); remaining > 0; remaining--) {
       final Bytes consumer = readBytes();
       group.see(consumer, input.readLong());
+      group.activate(consumer, input.readLong());
       for (int pending = readSize(); pending > 0; pending--) {
         group.assign(
             readId(), new StreamGroup.Pending(consumer, input.readLong(), input.readLong()));

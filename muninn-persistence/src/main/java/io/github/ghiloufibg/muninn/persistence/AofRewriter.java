@@ -112,7 +112,8 @@ public final class AofRewriter {
                 group.lastDelivered(),
                 entriesRead,
                 consumer,
-                group.lastSeen(consumer));
+                group.lastSeen(consumer),
+                group.lastActive(consumer));
         command.addAll(pending.subList(start, end));
         write(command);
         start = end;

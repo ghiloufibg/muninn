@@ -84,6 +84,7 @@ final class Keyspaces {
       group.assign(new StreamId(i, i), new StreamGroup.Pending(Bytes.of("c" + i % 2), NOW - i, i));
     }
     group.see(Bytes.of("idle"), NOW);
+    group.activate(Bytes.of("c1"), NOW - 5);
     stream.addGroup(Bytes.of("g"), group);
     stream.addGroup(Bytes.of("unread"), new StreamGroup(StreamId.MIN, OptionalLong.empty()));
     return stream;
@@ -104,7 +105,13 @@ final class Keyspaces {
                   .append(group.lastDelivered())
                   .append(group.entriesRead())
                   .append(group.pending());
-              group.consumers().forEach(each -> text.append(each).append(group.lastSeen(each)));
+              group
+                  .consumers()
+                  .forEach(
+                      each ->
+                          text.append(each)
+                              .append(group.lastSeen(each))
+                              .append(group.lastActive(each)));
             });
     return text.toString();
   }

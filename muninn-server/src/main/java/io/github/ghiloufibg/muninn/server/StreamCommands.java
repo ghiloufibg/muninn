@@ -56,7 +56,8 @@ final class StreamCommands {
                         source
                             .after()
                             .or(() -> find(db, source.key()).map(RStream::lastId))
-                            .or(() -> Optional.of(StreamId.MIN))))
+                            .or(() -> Optional.of(StreamId.MIN)),
+                        false))
             .toList();
     return new StreamCommand.Read(sources, command.count(), command.waiting());
   }
@@ -176,6 +177,10 @@ final class StreamCommands {
   private static Resp setLastId(final Db db, final StreamCommand.SetLastId command) {
     final RStream stream =
         find(db, command.key()).orElseThrow(() -> new MuninnCommandException("no such key"));
+    if (command.maxDeletedId().isEmpty() && command.id().compareTo(stream.maxDeletedId()) < 0) {
+      throw new MuninnCommandException(
+          "The ID specified in XSETID is smaller than current max_deleted_entry_id");
+    }
     if (stream.last().filter(last -> last.id().compareTo(command.id()) > 0).isPresent()) {
       throw new MuninnCommandException(
           "The ID specified in XSETID is smaller than the target stream top item");
@@ -197,16 +202,21 @@ final class StreamCommands {
     for (final Source source : command.sources()) {
       final Optional<RStream> stream = find(db, source.key());
       final List<StreamEntry> entries =
-          stream
-              .filter(existing -> source.after().isPresent())
-              .map(existing -> entriesAfter(existing, source.after().get(), command.count()))
-              .orElse(List.of());
+          stream.map(existing -> read(existing, source, command.count())).orElse(List.of());
       if (!entries.isEmpty()) {
         found.add(Resp.bulk(source.key()));
         found.add(new Resp.ArrayReply(entries.stream().map(StreamCommands::entryReply).toList()));
       }
     }
     return found.isEmpty() ? Resp.NullReply.ARRAY : new Resp.KeyedReply(found);
+  }
+
+  private static List<StreamEntry> read(
+      final RStream stream, final Source source, final OptionalLong count) {
+    if (source.startsWithLast()) {
+      return stream.last().stream().toList();
+    }
+    return source.after().map(after -> entriesAfter(stream, after, count)).orElse(List.of());
   }
 
   static List<StreamEntry> entriesAfter(

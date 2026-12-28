@@ -39,10 +39,12 @@ class BlockingCommandsTest {
     assertThat(harness.log())
         .containsExactly(
             "0 XGROUP CREATE s g $ MKSTREAM",
+            "0 XGROUP CREATECONSUMER s g one",
+            "0 XGROUP CREATECONSUMER s g two",
             "0 XADD s 1-1 a 1",
-            "0 XGROUPSTATE s g 1-1 1 one 1000 1-1 1000 1",
+            "0 XGROUPSTATE s g 1-1 1 one 1000 1000 1-1 1000 1",
             "0 XADD s 2-1 a 2",
-            "0 XGROUPSTATE s g 2-1 2 two 1000 2-1 1000 1");
+            "0 XGROUPSTATE s g 2-1 2 two 1000 1000 2-1 1000 1");
   }
 
   @Test

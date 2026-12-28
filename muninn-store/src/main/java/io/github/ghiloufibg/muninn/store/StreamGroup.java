@@ -13,6 +13,9 @@ import java.util.TreeSet;
 /** Consumers that share the entries of a stream, and what each has not acknowledged yet. */
 public final class StreamGroup {
 
+  /** The time of something that has not happened yet. */
+  public static final long NEVER = -1;
+
   private static final int PENDING_BYTES = 200;
   private static final int CONSUMER_BYTES = 150;
 
@@ -22,6 +25,7 @@ public final class StreamGroup {
   private static final class Consumer {
     private final NavigableSet<StreamId> pending = new TreeSet<>();
     private long lastSeen;
+    private long lastActive = NEVER;
   }
 
   private final NavigableMap<StreamId, Pending> pending = new TreeMap<>();
@@ -76,6 +80,15 @@ public final class StreamGroup {
     return consumers.get(consumer).lastSeen;
   }
 
+  /** When the consumer last received something, or {@link #NEVER}. */
+  public long lastActive(final Bytes consumer) {
+    return consumers.get(consumer).lastActive;
+  }
+
+  public void activate(final Bytes consumer, final long now) {
+    consumer(consumer).lastActive = now;
+  }
+
   /** Records a sign of life, and returns true if the consumer is new. */
   public boolean see(final Bytes name, final long now) {
     final boolean isNew = !consumers.containsKey(name);
@@ -115,7 +128,11 @@ public final class StreamGroup {
 
   StreamGroup copy() {
     final StreamGroup copy = new StreamGroup(lastDelivered, entriesRead);
-    consumers.forEach((name, consumer) -> copy.see(name, consumer.lastSeen));
+    consumers.forEach(
+        (name, consumer) -> {
+          copy.see(name, consumer.lastSeen);
+          copy.activate(name, consumer.lastActive);
+        });
     pending.forEach(copy::assign);
     return copy;
   }

@@ -120,15 +120,15 @@ final class StreamGroupCommands {
     final List<StreamEntry> entries =
         StreamCommands.entriesAfter(target.stream(), group.lastDelivered(), command.count());
     final long now = clock.millis();
-    refresh(group, command.consumer(), now);
+    see(db, target, command.consumer(), now);
     if (entries.isEmpty()) {
       return Optional.empty();
     }
-    group.see(command.consumer(), now);
     final List<Delivery> deliveries = new ArrayList<>();
     for (final StreamEntry entry : entries) {
       group.moveTo(entry.id(), countRead(target.stream(), group, entry.id()));
       if (!command.withoutAcknowledgement()) {
+        group.activate(command.consumer(), now);
         group.assign(entry.id(), new Pending(command.consumer(), now, 1));
         deliveries.add(new Delivery(entry.id(), now, 1));
       }
@@ -146,7 +146,7 @@ final class StreamGroupCommands {
     final StreamGroup group = target.group();
     final long now = clock.millis();
     final RStream.Lookup lookup = target.stream().lookup();
-    final boolean isNew = group.see(command.consumer(), now);
+    see(db, target, command.consumer(), now);
     final List<StreamId> ids =
         group.pendingOf(command.consumer()).tailSet(after, false).stream()
             .limit(command.count().orElse(Long.MAX_VALUE))
@@ -164,7 +164,7 @@ final class StreamGroupCommands {
       deliveries.add(new Delivery(id, now, count));
       replies.add(StreamCommands.entryReply(entry.get()));
     }
-    if (isNew || !deliveries.isEmpty()) {
+    if (!deliveries.isEmpty()) {
       save(db, target, command.consumer(), deliveries);
     }
     return replies;
@@ -172,7 +172,7 @@ final class StreamGroupCommands {
 
   private static OptionalLong countRead(
       final RStream stream, final StreamGroup group, final StreamId id) {
-    return group.entriesRead().isPresent() && !stream.hasGapsFrom(id)
+    return group.entriesRead().isPresent() && stream.isContinuousFrom(group.lastDelivered())
         ? OptionalLong.of(group.entriesRead().getAsLong() + 1)
         : stream.countAddedUpTo(id);
   }
@@ -243,7 +243,7 @@ final class StreamGroupCommands {
     final StreamGroup group = target.group();
     final long now = clock.millis();
     final RStream.Lookup lookup = target.stream().lookup();
-    refresh(group, command.consumer(), now);
+    see(db, target, command.consumer(), now);
     final boolean advances =
         command.lastDelivered().filter(id -> id.compareTo(group.lastDelivered()) > 0).isPresent();
     if (advances) {
@@ -271,7 +271,7 @@ final class StreamGroupCommands {
       }
       final long before = pending.map(Pending::deliveries).orElse(1L);
       final long count = command.deliveries().orElse(command.onlyIds() ? before : before + 1);
-      group.see(command.consumer(), now);
+      group.activate(command.consumer(), now);
       group.assign(id, new Pending(command.consumer(), deliveredAt, count));
       deliveries.add(new Delivery(id, deliveredAt, count));
       replies.add(claimReply(entry.get(), command.onlyIds()));
@@ -299,7 +299,7 @@ final class StreamGroupCommands {
     final StreamGroup group = target.group();
     final long now = clock.millis();
     final RStream.Lookup lookup = target.stream().lookup();
-    refresh(group, command.consumer(), now);
+    see(db, target, command.consumer(), now);
     final List<Resp> claimed = new ArrayList<>();
     final List<StreamId> deleted = new ArrayList<>();
     final List<Delivery> deliveries = new ArrayList<>();
@@ -320,7 +320,7 @@ final class StreamGroupCommands {
         deleted.add(id);
       } else if (now - pending.deliveredAt() >= command.minIdleMillis()) {
         final long count = pending.deliveries() + (command.onlyIds() ? 0 : 1);
-        group.see(command.consumer(), now);
+        group.activate(command.consumer(), now);
         group.assign(id, new Pending(command.consumer(), now, count));
         deliveries.add(new Delivery(id, now, count));
         claimed.add(claimReply(entry.get(), command.onlyIds()));
@@ -377,22 +377,8 @@ final class StreamGroupCommands {
                             Resp.bulk("entries-read"),
                             integerOrNull(group.entriesRead()),
                             Resp.bulk("lag"),
-                            integerOrNull(lag(stream, group))))));
+                            integerOrNull(stream.lag(group))))));
     return new Resp.ArrayReply(replies);
-  }
-
-  /** How many entries still wait to be delivered, if that can be told. */
-  private static OptionalLong lag(final RStream stream, final StreamGroup group) {
-    if (stream.entriesAdded() == 0) {
-      return OptionalLong.of(0);
-    }
-    final OptionalLong read =
-        group.entriesRead().isPresent() && !stream.hasGapsFrom(group.lastDelivered())
-            ? group.entriesRead()
-            : stream.countAddedUpTo(group.lastDelivered());
-    return read.isPresent()
-        ? OptionalLong.of(stream.entriesAdded() - read.getAsLong())
-        : OptionalLong.empty();
   }
 
   private static Resp integerOrNull(final OptionalLong value) {
@@ -414,9 +400,18 @@ final class StreamGroupCommands {
                   Resp.bulk("pending"),
                   Resp.integer(group.pendingOf(consumer).size()),
                   Resp.bulk("idle"),
-                  Resp.integer(Math.max(0, clock.millis() - group.lastSeen(consumer))))));
+                  Resp.integer(Math.max(0, clock.millis() - group.lastSeen(consumer))),
+                  Resp.bulk("inactive"),
+                  Resp.integer(inactiveMillis(group, consumer)))));
     }
     return new Resp.ArrayReply(replies);
+  }
+
+  private long inactiveMillis(final StreamGroup group, final Bytes consumer) {
+    final long lastActive = group.lastActive(consumer);
+    return lastActive == StreamGroup.NEVER
+        ? StreamGroup.NEVER
+        : Math.max(0, clock.millis() - lastActive);
   }
 
   private static Resp restore(final Db db, final StreamCommand.RestoreGroup command) {
@@ -426,6 +421,7 @@ final class StreamGroupCommands {
         command.lastDelivered(),
         command.entriesRead() < 0 ? OptionalLong.empty() : OptionalLong.of(command.entriesRead()));
     group.see(command.consumer(), command.lastSeen());
+    group.activate(command.consumer(), command.lastActive());
     for (final Delivery delivery : command.deliveries()) {
       group.assign(
           delivery.id(),
@@ -449,18 +445,17 @@ final class StreamGroupCommands {
     return ids.stream().map(id -> Bytes.of(id.toString())).toList();
   }
 
-  /** Notes that a consumer is active, even if there was nothing for it. */
-  private static void refresh(final StreamGroup group, final Bytes consumer, final long now) {
-    if (group.hasConsumer(consumer)) {
-      group.see(consumer, now);
+  /** Even a consumer that gets nothing is known from then on. */
+  private void see(final Db db, final Located target, final Bytes consumer, final long now) {
+    if (target.group().see(consumer, now)) {
+      db.put(target.key(), target.stream());
+      propagation.add("XGROUP", Bytes.of("CREATECONSUMER"), target.key(), target.name(), consumer);
     }
   }
 
   private void save(
       final Db db, final Located target, final Bytes consumer, final List<Delivery> deliveries) {
     final StreamGroup group = target.group();
-    final long now = clock.millis();
-    group.see(consumer, now);
     db.put(target.key(), target.stream());
     final List<Bytes> outcome =
         new ArrayList<>(
@@ -470,7 +465,8 @@ final class StreamGroupCommands {
                 Bytes.of(group.lastDelivered().toString()),
                 Bytes.of(group.entriesRead().orElse(-1)),
                 consumer,
-                Bytes.of(now)));
+                Bytes.of(group.lastSeen(consumer)),
+                Bytes.of(group.lastActive(consumer))));
     for (final Delivery delivery : deliveries) {
       outcome.add(Bytes.of(delivery.id().toString()));
       outcome.add(Bytes.of(delivery.deliveredAt()));

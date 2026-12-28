@@ -52,7 +52,7 @@ final class StreamSyntax {
     table.define("XAUTOCLAIM", 5, UNLIMITED, StreamSyntax::claimAutomatically);
     table.define("XGROUP", 1, UNLIMITED, StreamSyntax::group);
     table.define("XINFO", 1, UNLIMITED, StreamSyntax::describe);
-    table.define("XGROUPSTATE", 6, UNLIMITED, StreamSyntax::restoreGroup);
+    table.define("XGROUPSTATE", 7, UNLIMITED, StreamSyntax::restoreGroup);
   }
 
   private static Command add(final List<Bytes> args) {
@@ -314,7 +314,11 @@ final class StreamSyntax {
     final List<Bytes> keysAndIds = args.subList(position + 1, args.size());
     if (keysAndIds.size() % 2 != 0) {
       throw new MuninnCommandException(
-          "Unbalanced XREAD list of streams: for each stream key an ID or '$' must be specified.");
+          "Unbalanced '"
+              + (inGroup ? "xreadgroup" : "xread")
+              + "' list of streams: for each stream key an ID"
+              + (inGroup ? " or '>'" : ", '+', or '$'")
+              + " must be specified.");
     }
     if (inGroup && member.isEmpty()) {
       throw new MuninnCommandException("Missing GROUP option for XREADGROUP");
@@ -348,9 +352,20 @@ final class StreamSyntax {
             "The > ID can be specified only when calling XREADGROUP using the GROUP <group>"
                 + " <consumer> option.");
       }
+      if (text.equals("+") && inGroup) {
+        throw new MuninnCommandException(
+            "The + ID is meaningless in the context of XREADGROUP: you want to read the history of"
+                + " this consumer by specifying a proper ID, or use the > ID to get new messages."
+                + " The + ID would just return an empty result set.");
+      }
+      if (text.equals("+")) {
+        sources.add(new Source(keysAndIds.get(i), Optional.empty(), true));
+        continue;
+      }
       final boolean onlyNew = text.equals(inGroup ? ">" : "$");
       sources.add(
-          new Source(keysAndIds.get(i), onlyNew ? Optional.empty() : Optional.of(id(position))));
+          new Source(
+              keysAndIds.get(i), onlyNew ? Optional.empty() : Optional.of(id(position)), false));
     }
     return sources;
   }
@@ -563,7 +578,7 @@ final class StreamSyntax {
   }
 
   private static Command restoreGroup(final List<Bytes> args) {
-    final List<Bytes> triples = args.subList(6, args.size());
+    final List<Bytes> triples = args.subList(7, args.size());
     if (triples.size() % 3 != 0) {
       throw Arguments.syntaxError();
     }
@@ -582,6 +597,7 @@ final class StreamSyntax {
         Arguments.integer(args.get(3)),
         args.get(4),
         Arguments.integer(args.get(5)),
+        Arguments.integer(args.get(6)),
         deliveries);
   }
 

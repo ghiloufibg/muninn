@@ -256,11 +256,34 @@ public final class RStream implements RedisValue {
     return groups.remove(name) != null;
   }
 
+  /** Tells whether a reader that got as far as an ID has missed nothing and will miss nothing. */
+  public boolean isContinuousFrom(final StreamId id) {
+    return size > 0 && id.compareTo(blocks.firstKey()) >= 0 && !hasGapsFrom(id);
+  }
+
   /** Tells whether an entry was deleted at or after an ID, and older ones remain. */
-  public boolean hasGapsFrom(final StreamId id) {
+  private boolean hasGapsFrom(final StreamId id) {
     return size > 0
         && maxDeletedId.compareTo(blocks.firstKey()) >= 0
         && id.compareTo(maxDeletedId) <= 0;
+  }
+
+  /** How many entries come after the last one that a group received, if that can be told. */
+  public OptionalLong lag(final StreamGroup group) {
+    if (size == 0) {
+      return OptionalLong.of(0);
+    }
+    final StreamId firstId = blocks.firstKey();
+    if (group.lastDelivered().compareTo(firstId) < 0 && maxDeletedId.compareTo(firstId) < 0) {
+      return OptionalLong.of(size);
+    }
+    final OptionalLong read =
+        group.entriesRead().isPresent() && !hasGapsFrom(group.lastDelivered())
+            ? group.entriesRead()
+            : countAddedUpTo(group.lastDelivered());
+    return read.isPresent()
+        ? OptionalLong.of(entriesAdded - read.getAsLong())
+        : OptionalLong.empty();
   }
 
   /** How many entries were ever added up to and including an ID, if that can be told. */

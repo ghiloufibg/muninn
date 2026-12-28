@@ -100,6 +100,7 @@ public final class SnapshotEncoder {
     for (final Bytes consumer : group.consumers()) {
       writeBytes(consumer);
       writeLong(group.lastSeen(consumer));
+      writeLong(group.lastActive(consumer));
       writeSize(group.pendingOf(consumer).size());
       for (final StreamId id : group.pendingOf(consumer)) {
         writeId(id);

@@ -192,6 +192,8 @@ subscriber that falls too far behind is disconnected.
 - One port serves either encrypted or plain connections, not both.
 - Snapshot files use their own format and cannot be exchanged with Redis.
 - `INCRBYFLOAT` is exact, and doubles print in their shortest form.
+- Streams follow Redis 8 where it differs from 7.0. A consumer created by reading or claiming sends
+  no notification.
 - `XINFO STREAM` has no `FULL`, and `XGROUP` and `XINFO` have no `HELP`.
 - `SUBSCRIBE` is refused inside `MULTI`.
 - When the append-only file is first turned on, it starts with the snapshot's data.
