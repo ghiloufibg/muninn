@@ -53,8 +53,16 @@ public final class Db {
     if (slot == null) {
       return Optional.empty();
     }
-    slot.lastAccess = keyspace.nextAccessTick();
+    if (keyspace.noticesReads()) {
+      slot.lastAccess = keyspace.nextAccessTick();
+    }
     return Optional.of(slot.value);
+  }
+
+  /** The estimated size of a key and its value. */
+  public OptionalLong sizeInBytes(final Bytes key) {
+    final Slot slot = liveSlot(key);
+    return slot == null ? OptionalLong.empty() : OptionalLong.of(slot.accountedBytes);
   }
 
   public <T extends RedisValue> Optional<T> find(final Bytes key, final Class<T> type) {

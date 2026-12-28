@@ -3,6 +3,8 @@ package io.github.ghiloufibg.muninn.server;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.Socket;
 import java.time.Duration;
 import javax.net.ssl.SSLContext;
@@ -39,6 +41,22 @@ final class Transport implements AutoCloseable {
       encrypted.startHandshake();
       plain.setSoTimeout(0);
     }
+  }
+
+  String remoteAddress() {
+    return format(plain.getInetAddress(), plain.getPort());
+  }
+
+  String localAddress() {
+    return format(plain.getLocalAddress(), plain.getLocalPort());
+  }
+
+  private static String format(final InetAddress address, final int port) {
+    if (address == null) {
+      return "";
+    }
+    final String host = address.getHostAddress();
+    return (address instanceof Inet6Address ? "[" + host + "]" : host) + ":" + port;
   }
 
   InputStream input() throws IOException {

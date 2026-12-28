@@ -20,6 +20,9 @@ public final class CommandParser {
     SetSyntax.define(table);
     SortedSetSyntax.define(table);
     StreamSyntax.define(table);
+    BitmapSyntax.define(table);
+    HyperLogLogSyntax.define(table);
+    GeoSyntax.define(table);
   }
 
   public Command parse(final List<Bytes> request) {

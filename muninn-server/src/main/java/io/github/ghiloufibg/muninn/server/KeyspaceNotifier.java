@@ -2,8 +2,11 @@ package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.Bytes;
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
+import io.github.ghiloufibg.muninn.protocol.command.BitmapCommand;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
+import io.github.ghiloufibg.muninn.protocol.command.GeoCommand;
 import io.github.ghiloufibg.muninn.protocol.command.HashCommand;
+import io.github.ghiloufibg.muninn.protocol.command.HyperLogLogCommand;
 import io.github.ghiloufibg.muninn.protocol.command.KeyCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ListCommand;
 import io.github.ghiloufibg.muninn.protocol.command.SetCommand;
@@ -101,6 +104,11 @@ final class KeyspaceNotifier implements ChangeListener {
       case SetCommand set -> new Event('s', nameOf(set));
       case SortedSetCommand sortedSet -> new Event('z', nameOf(sortedSet));
       case StreamCommand stream -> nameOf(stream).map(name -> new Event('t', name)).orElse(null);
+      case BitmapCommand.Combine _ -> new Event('$', "set");
+      case BitmapCommand _ -> new Event('$', "setbit");
+      case HyperLogLogCommand _ -> new Event('$', "pfadd");
+      case GeoCommand.SearchInto into ->
+          new Event('z', into.isLegacy() ? "georadiusstore" : "geosearchstore");
       case KeyCommand.Copy _ -> new Event('g', "copy_to");
       default -> null;
     };

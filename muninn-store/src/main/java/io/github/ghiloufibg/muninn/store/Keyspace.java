@@ -20,6 +20,8 @@ public final class Keyspace implements AutoCloseable {
   private ChangeListener listener = (_, _, _) -> {};
   private Instant frozenTime;
   private ExpiryMode expiryMode = ExpiryMode.REMOVE;
+  private boolean expiryHeld;
+  private boolean noticesReads = true;
   private long usedBytes;
   private long lastVersion;
   private long mutations;
@@ -143,8 +145,13 @@ public final class Keyspace implements AutoCloseable {
     expiryMode = mode;
   }
 
+  /** While held, keys that expire are hidden instead of removed. */
+  public void holdExpiry(final boolean held) {
+    expiryHeld = held;
+  }
+
   ExpiryMode expiryMode() {
-    return expiryMode;
+    return expiryHeld && expiryMode == ExpiryMode.REMOVE ? ExpiryMode.HIDE : expiryMode;
   }
 
   void notifyChange(final int database, final Bytes key, final ChangeListener.Change change) {
@@ -157,6 +164,15 @@ public final class Keyspace implements AutoCloseable {
 
   long nextVersion() {
     return ++lastVersion;
+  }
+
+  /** Whether reading a key makes it less likely to be evicted. */
+  public void noticeReads(final boolean noticed) {
+    noticesReads = noticed;
+  }
+
+  boolean noticesReads() {
+    return noticesReads;
   }
 
   /** A logical clock for LRU: unlike wall time, no two accesses share a value. */

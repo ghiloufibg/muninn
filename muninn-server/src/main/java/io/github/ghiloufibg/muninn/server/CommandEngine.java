@@ -26,6 +26,8 @@ import io.github.ghiloufibg.muninn.store.RedisValue;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,6 +38,7 @@ import java.util.OptionalLong;
 import java.util.Queue;
 import java.util.Set;
 import java.util.function.LongSupplier;
+import java.util.stream.LongStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -48,6 +51,8 @@ final class CommandEngine {
       Resp.error(
           "UNBLOCKED",
           "force unblock from blocking operation, instance state changed (master -> replica?)");
+  private static final Resp UNBLOCKED =
+      Resp.error("UNBLOCKED", "client unblocked via CLIENT UNBLOCK");
   private static final Duration EXPIRY_BUDGET = Duration.ofMillis(5);
 
   /** A parsed command along with the arguments it was parsed from. */
@@ -72,10 +77,12 @@ final class CommandEngine {
   private final ReplicationFeed feed;
   private final Replication replication;
   private final Optional<Failover> failover;
+  private final SlowLog slowLog;
   private final ConfigRegistry registry;
   private final PubSub pubSub = new PubSub(this::push);
   private final BlockedClients blocked = new BlockedClients();
   private final ReplicaWaiters replicaWaiters = new ReplicaWaiters();
+  private final ClientPause pause = new ClientPause();
   private final Queue<Session> resumable = new ArrayDeque<>();
   private final LongSupplier nanoTime;
   private final MutationLog mutationLog;
@@ -107,20 +114,28 @@ final class CommandEngine {
     evictor.setPolicy(config.evictionPolicy());
     this.notifier = new KeyspaceNotifier(pubSub, config.notifiedEvents());
     this.feed = new ReplicationFeed(keyspace, config.replication(), nanoTime, deliveries::add);
+    this.slowLog = new SlowLog(config.slowLogMinimumMicros(), config.slowLogMaxEntries());
     this.registry = adjustableConfig(config);
     this.startedAt = keyspace.clock().millis();
     final Propagation propagation = new Propagation();
     final ServerCommands serverCommands =
-        new ServerCommands(keyspace, describeServer(), registry, snapshots, mutationLog, pubSub);
+        new ServerCommands(
+            keyspace, describeServer(), registry, snapshots, mutationLog, pubSub, slowLog);
     this.executor =
         new CommandExecutor(
             keyspace,
-            new CommandDispatcher(serverCommands, keyspace, propagation),
+            new CommandDispatcher(
+                serverCommands,
+                new ClientCommands(new Clients(), keyspace.clock()),
+                keyspace,
+                propagation),
             propagation,
             mutationLog,
             evictor,
             notifier,
-            feed);
+            feed,
+            slowLog,
+            nanoTime);
     this.replication = new Replication(keyspace, executor, mutationLog, feed, links::openToPrimary);
     this.transactions = new Transactions(keyspace, executor);
     keyspace.onChange(this::onChange);
@@ -181,6 +196,52 @@ final class CommandEngine {
     }
   }
 
+  private final class Clients implements ClientCommands.Host {
+
+    @Override
+    public Collection<Session> sessions() {
+      return Collections.unmodifiableSet(sessions);
+    }
+
+    @Override
+    public boolean isReplica(final Session session) {
+      return feed.isReplica(session);
+    }
+
+    @Override
+    public boolean isBlocked(final Session session) {
+      return blocked.isBlocked(session) || replicaWaiters.isWaiting(session);
+    }
+
+    @Override
+    public boolean unblock(final Session session, final boolean withError) {
+      final Optional<Resp> timedOut =
+          blocked.isBlocked(session)
+              ? Optional.of(Resp.NullReply.ARRAY)
+              : replicaWaiters.offsetOf(session).stream()
+                  .mapToObj(offset -> Resp.integer(feed.countAcknowledged(offset)))
+                  .findFirst();
+      timedOut.ifPresent(reply -> release(session, withError ? UNBLOCKED : reply));
+      return timedOut.isPresent();
+    }
+
+    @Override
+    public void kill(final Session session) {
+      disconnect(session);
+      deliveries.add(session.replies()::closeNow);
+    }
+
+    @Override
+    public void pause(final Duration duration, final boolean onlyWrites) {
+      pause.begin(nanoTime.getAsLong() + duration.toNanos(), onlyWrites);
+    }
+
+    @Override
+    public void unpause() {
+      pause.end();
+    }
+  }
+
   private void onChange(final int database, final Bytes key, final ChangeListener.Change change) {
     executor.onChange(database, key, change);
     switch (change) {
@@ -194,6 +255,7 @@ final class CommandEngine {
 
   void connect(final Session session) {
     sessions.add(session);
+    session.connected(keyspace.clock().millis());
     if (!credentials.areRequired()) {
       session.markAuthenticated();
     }
@@ -205,6 +267,7 @@ final class CommandEngine {
     feed.detach(session);
     blocked.unblock(session);
     replicaWaiters.remove(session);
+    pause.forget(session);
     session.deferredRequests().clear();
     session.markClosing();
     deliveries.add(session.replies()::closeAfterReplies);
@@ -238,6 +301,9 @@ final class CommandEngine {
   /** Answers blocked clients whose timeout has passed. */
   void releaseTimedOut() {
     final long now = nanoTime.getAsLong();
+    if (pause.endIfOver(now)) {
+      keyspace.atOneInstant(this::settle);
+    }
     Optional<BlockedClients.Waiter> waiter = blocked.nextTimedOut(now);
     while (waiter.isPresent()) {
       release(waiter.get().session(), Resp.NullReply.ARRAY);
@@ -252,12 +318,11 @@ final class CommandEngine {
 
   /** The nano time at which {@link #releaseTimedOut} next has something to do. */
   OptionalLong nextDeadline() {
-    final OptionalLong list = blocked.nextDeadline();
-    final OptionalLong replicas = replicaWaiters.nextDeadline();
-    if (list.isEmpty() || replicas.isEmpty()) {
-      return list.isPresent() ? list : replicas;
-    }
-    return list.getAsLong() - replicas.getAsLong() <= 0 ? list : replicas;
+    return LongStream.concat(
+            blocked.nextDeadline().stream(),
+            LongStream.concat(
+                replicaWaiters.nextDeadline().stream(), pause.nextDeadline().stream()))
+        .reduce((left, right) -> left - right <= 0 ? left : right);
   }
 
   /** Replies are released only here, so that later durability work can run before them. */
@@ -333,9 +398,14 @@ final class CommandEngine {
   /** Lets every client continue that the last command unblocked, directly or indirectly. */
   private void settle() {
     while (true) {
+      executor.holdRemovals(pause.isActive());
       final Optional<BlockedClients.DbKey> key = blocked.nextReadyKey();
       if (key.isPresent()) {
         serve(key.get());
+      } else if (pause.hasReleased()) {
+        final Map.Entry<Session, Request> released = pause.nextReleased();
+        process(released.getKey(), released.getValue());
+        resumable.add(released.getKey());
       } else if (!resumable.isEmpty()) {
         resume(resumable.remove());
       } else {
@@ -400,7 +470,9 @@ final class CommandEngine {
   }
 
   private boolean isWaiting(final Session session) {
-    return blocked.isBlocked(session) || replicaWaiters.isWaiting(session);
+    return blocked.isBlocked(session)
+        || replicaWaiters.isWaiting(session)
+        || pause.isHolding(session);
   }
 
   private void release(final Session session, final Resp reply) {
@@ -423,11 +495,16 @@ final class CommandEngine {
   }
 
   private void process(final Session session, final Request request) {
-    processedCommands++;
     if (feed.isReplica(session)) {
       handleReplica(session, request.command());
       return;
     }
+    if (pause.appliesTo(session, request.command())) {
+      pause.hold(session, request);
+      return;
+    }
+    processedCommands++;
+    session.requested(request.arguments(), keyspace.clock().millis());
     if (request.command() instanceof ConnectionCommand.Authenticate attempt
         && !session.isInTransaction()) {
       reply(session, CommandExecutor.orError(() -> authenticate(session, attempt)));
@@ -443,7 +520,9 @@ final class CommandEngine {
         && !session.isInTransaction()) {
       final List<Resp> confirmations = pubSub.execute(session, command);
       confirmations.subList(0, confirmations.size() - 1).forEach(each -> push(session, each));
-      reply(session, confirmations.getLast());
+      // Sent even with replies turned off, as subscribers could not do without.
+      session.takesNextReply();
+      deliveries.add(() -> session.replies().reply(confirmations.getLast()));
     } else if (request.command() instanceof ReplicationCommand command
         && !session.isInTransaction()) {
       executeReplication(session, command);
@@ -462,7 +541,8 @@ final class CommandEngine {
         reply(session, reply);
       }
     }
-    if (request.command() instanceof ConnectionCommand.Quit) {
+    if (request.command() instanceof ConnectionCommand.Quit
+        || session.isClosingAfterThisRequest()) {
       disconnect(session);
     }
   }
@@ -623,7 +703,10 @@ final class CommandEngine {
   }
 
   private void reply(final Session session, final Resp reply) {
-    deliveries.add(() -> session.replies().reply(reply));
+    deliveries.add(
+        session.takesNextReply()
+            ? () -> session.replies().reply(reply)
+            : session.replies()::skipReply);
   }
 
   private ConfigRegistry adjustableConfig(final ServerConfig config) {
@@ -633,6 +716,12 @@ final class CommandEngine {
     adjustable.allowUpdates(
         "maxmemory-policy", value -> evictor.setPolicy(ServerConfig.parsePolicy(value)));
     adjustable.allowUpdates("notify-keyspace-events", notifier::configure);
+    adjustable.allowUpdates(
+        ServerConfig.SLOW_LOG_THRESHOLD,
+        value -> slowLog.setMinimumMicros(ServerConfig.parseSlowLogThreshold(value)));
+    adjustable.allowUpdates(
+        ServerConfig.SLOW_LOG_SIZE,
+        value -> slowLog.setMaxEntries(ServerConfig.parseSlowLogSize(value)));
     adjustable.allowUpdates("requirepass", credentials::change);
     if (mutationLog instanceof AofManager aof) {
       adjustable.allowUpdates(

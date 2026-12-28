@@ -24,6 +24,8 @@ final class StreamSyntax {
   // Keeps the deadline within the range of nanosecond clocks.
   private static final long MAX_WAIT_MILLIS = Duration.ofDays(365).toMillis();
 
+  private static final int DEFAULT_DETAILS = 10;
+
   private StreamSyntax() {}
 
   static void define(final CommandTable table) {
@@ -558,10 +560,7 @@ final class StreamSyntax {
     return switch (Arguments.keyword(args.get(0))) {
       case "STREAM" -> {
         requireArguments(count >= 2, "xinfo|stream");
-        if (count > 2) {
-          throw Arguments.syntaxError();
-        }
-        yield new StreamCommand.DescribeStream(args.get(1));
+        yield count == 2 ? new StreamCommand.DescribeStream(args.get(1)) : describeFully(args);
       }
       case "GROUPS" -> {
         requireArguments(count == 2, "xinfo|groups");
@@ -575,6 +574,22 @@ final class StreamSyntax {
           throw new MuninnCommandException(
               "unknown subcommand '" + args.get(0) + "'. Try XINFO HELP.");
     };
+  }
+
+  private static Command describeFully(final List<Bytes> args) {
+    final boolean hasCount = args.size() == 5 && Arguments.keyword(args.get(3)).equals("COUNT");
+    if (!Arguments.keyword(args.get(2)).equals("FULL") || args.size() != 3 && !hasCount) {
+      throw new MuninnCommandException(
+          "unknown subcommand or wrong number of arguments for '"
+              + args.get(0)
+              + "'. Try XINFO HELP.");
+    }
+    final long count = hasCount ? Arguments.integer(args.get(4)) : DEFAULT_DETAILS;
+    if (count < 0) {
+      return new StreamCommand.DescribeStreamFully(args.get(1), DEFAULT_DETAILS);
+    }
+    return new StreamCommand.DescribeStreamFully(
+        args.get(1), count == 0 ? Integer.MAX_VALUE : (int) Math.min(count, Integer.MAX_VALUE));
   }
 
   private static Command restoreGroup(final List<Bytes> args) {

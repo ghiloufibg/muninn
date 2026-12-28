@@ -41,6 +41,7 @@ final class StreamCommands {
       case StreamCommand.SetLastId set -> setLastId(db, set);
       case StreamCommand.Read read -> read(db, read);
       case StreamCommand.DescribeStream describe -> describe(db, describe);
+      case StreamCommand.DescribeStreamFully describe -> StreamDescription.of(db, describe);
       default -> groups.execute(db, command);
     };
   }
@@ -231,7 +232,21 @@ final class StreamCommands {
     final RStream stream =
         find(db, command.key()).orElseThrow(() -> new MuninnCommandException("no such key"));
     final Optional<StreamEntry> first = stream.first();
-    return new Resp.MapReply(
+    final List<Resp> fields = describeContents(stream);
+    fields.addAll(
+        List.of(
+            Resp.bulk("groups"),
+            Resp.integer(stream.groups().size()),
+            Resp.bulk("first-entry"),
+            first.map(StreamCommands::entryReply).orElse(Resp.NullReply.BULK),
+            Resp.bulk("last-entry"),
+            stream.last().map(StreamCommands::entryReply).orElse(Resp.NullReply.BULK)));
+    return new Resp.MapReply(fields);
+  }
+
+  /** What both forms of XINFO STREAM start with. */
+  static List<Resp> describeContents(final RStream stream) {
+    return new ArrayList<>(
         List.of(
             Resp.bulk("length"),
             Resp.integer(stream.size()),
@@ -246,12 +261,6 @@ final class StreamCommands {
             Resp.bulk("entries-added"),
             Resp.integer(stream.entriesAdded()),
             Resp.bulk("recorded-first-entry-id"),
-            Resp.bulk(first.map(StreamEntry::id).orElse(StreamId.MIN).toString()),
-            Resp.bulk("groups"),
-            Resp.integer(stream.groups().size()),
-            Resp.bulk("first-entry"),
-            first.map(StreamCommands::entryReply).orElse(Resp.NullReply.BULK),
-            Resp.bulk("last-entry"),
-            stream.last().map(StreamCommands::entryReply).orElse(Resp.NullReply.BULK)));
+            Resp.bulk(stream.first().map(StreamEntry::id).orElse(StreamId.MIN).toString())));
   }
 }

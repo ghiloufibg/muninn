@@ -42,8 +42,12 @@ public record ServerConfig(
     String tlsKeystorePassword,
     ReplicationConfig replication,
     Optional<FailoverConfig> failover,
+    long slowLogMinimumMicros,
+    int slowLogMaxEntries,
     Map<String, String> settings) {
 
+  static final String SLOW_LOG_THRESHOLD = "slowlog-log-slower-than";
+  static final String SLOW_LOG_SIZE = "slowlog-max-len";
   private static final String TLS_KEYSTORE_PASSWORD = "tls-keystore-password";
 
   private static final String PRIMARY_PASSWORD = "masterauth";
@@ -79,11 +83,14 @@ public record ServerConfig(
           Map.entry("failover-members", ""),
           Map.entry("failover-self", ""),
           Map.entry("failover-timeout", "5000"),
+          Map.entry(SLOW_LOG_THRESHOLD, "10000"),
+          Map.entry(SLOW_LOG_SIZE, "128"),
           Map.entry("appendonly", "no"),
           Map.entry("appendfilename", "appendonly.aof"),
           Map.entry("appendfsync", "everysec"),
           Map.entry("auto-aof-rewrite-min-size", "64mb"));
 
+  private static final int MAX_SLOW_LOG_SIZE = 1_000_000;
   private static final long MAX_BACKLOG_BYTES = 1L << 30;
   private static final Pattern MEMORY_SIZE = Pattern.compile("(\\d{1,15})(|b|kb|mb|gb)");
 
@@ -130,7 +137,24 @@ public record ServerConfig(
         settings.get(TLS_KEYSTORE_PASSWORD),
         replication(settings),
         failover(settings),
+        parseSlowLogThreshold(settings.get(SLOW_LOG_THRESHOLD)),
+        parseSlowLogSize(settings.get(SLOW_LOG_SIZE)),
         withoutSecrets(settings));
+  }
+
+  static long parseSlowLogThreshold(final String value) {
+    return Numbers.parseLong(Bytes.of(value))
+        .orElseThrow(
+            () -> new MuninnCommandException("'" + SLOW_LOG_THRESHOLD + "' must be an integer"));
+  }
+
+  static int parseSlowLogSize(final String value) {
+    final long size = Numbers.parseLong(Bytes.of(value)).orElse(-1);
+    if (size < 0 || size > MAX_SLOW_LOG_SIZE) {
+      throw new MuninnCommandException(
+          "'" + SLOW_LOG_SIZE + "' must be between 0 and " + MAX_SLOW_LOG_SIZE);
+    }
+    return (int) size;
   }
 
   private static ReplicationConfig replication(final Map<String, String> settings) {

@@ -24,6 +24,7 @@ final class EngineHarness {
   private final CommandParser parser = new CommandParser();
   private final List<String> log = new ArrayList<>();
   private long now = 1_000;
+  private int lastPort = 50_000;
   private boolean writable = true;
   private boolean clockAdvancesWhenRead;
   private final Keyspace keyspace =
@@ -40,7 +41,7 @@ final class EngineHarness {
               Runnable::run),
           new RecordingLog(),
           new NoLinks(),
-          () -> now * 1_000_000);
+          () -> readClock().toEpochMilli() * 1_000_000);
 
   static final class NoLinks implements CommandEngine.Links {
 
@@ -102,7 +103,10 @@ final class EngineHarness {
 
     private final List<Resp> replies = new ArrayList<>();
     private final List<Resp> pushed = new ArrayList<>();
-    private final Session session = new Session(this);
+    private final String address = "127.0.0.1:" + ++lastPort;
+    private final Session session = new Session(this, address, "127.0.0.1:6379");
+    private int skipped;
+    private boolean closed;
 
     /** Returns the newest reply, which is an older command's if this one is still blocked. */
     Resp run(final String command) {
@@ -115,6 +119,19 @@ final class EngineHarness {
     void disconnect() {
       engine.disconnect(session);
       engine.endBatch();
+    }
+
+    String address() {
+      return address;
+    }
+
+    /** How many requests were left without a reply on purpose. */
+    int skipped() {
+      return skipped;
+    }
+
+    boolean isClosed() {
+      return closed;
     }
 
     List<Resp> replies() {
@@ -139,7 +156,9 @@ final class EngineHarness {
     public void useProtocol(final ProtocolVersion version) {}
 
     @Override
-    public void skipReply() {}
+    public void skipReply() {
+      skipped++;
+    }
 
     @Override
     public void stream(final byte[] commands) {}
@@ -148,10 +167,14 @@ final class EngineHarness {
     public void sendSnapshot(final ChunkedBuffer snapshot) {}
 
     @Override
-    public void closeNow() {}
+    public void closeNow() {
+      closed = true;
+    }
 
     @Override
-    public void closeAfterReplies() {}
+    public void closeAfterReplies() {
+      closed = true;
+    }
   }
 
   private final class RecordingLog implements MutationLog {

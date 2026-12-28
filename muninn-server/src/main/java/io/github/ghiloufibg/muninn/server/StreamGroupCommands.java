@@ -381,7 +381,7 @@ final class StreamGroupCommands {
     return new Resp.ArrayReply(replies);
   }
 
-  private static Resp integerOrNull(final OptionalLong value) {
+  static Resp integerOrNull(final OptionalLong value) {
     return value.isPresent() ? Resp.integer(value.getAsLong()) : Resp.NullReply.BULK;
   }
 

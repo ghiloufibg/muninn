@@ -23,10 +23,13 @@ final class GeneralSyntax {
   // Keeps the deadline within the range of nanosecond clocks.
   private static final long MAX_WAIT_MILLIS = Duration.ofDays(365).toMillis();
 
+  private static final int DEFAULT_SLOW_COMMANDS = 10;
+
   private GeneralSyntax() {}
 
   static void define(final CommandTable table) {
     ConnectionSyntax.define(table);
+    ClientSyntax.define(table);
     defineServer(table);
     defineReplication(table);
     defineTransactions(table);
@@ -153,7 +156,50 @@ final class GeneralSyntax {
     table.define("SHUTDOWN", 0, 1, GeneralSyntax::shutdown);
     table.define("LASTSAVE", 0, _ -> new ServerCommand.LastSave());
     table.define("CONFIG", 2, UNLIMITED, GeneralSyntax::config);
+    table.define("SLOWLOG", 1, UNLIMITED, GeneralSyntax::slowLog);
     table.define("COMMAND", 0, UNLIMITED, _ -> new ServerCommand.DescribeCommands());
+  }
+
+  private static Command slowLog(final List<Bytes> args) {
+    final String action = Arguments.keyword(args.getFirst());
+    final int extra = args.size() - 1;
+    return switch (action) {
+      case "GET" -> {
+        if (extra > 1) {
+          throw new MuninnCommandException(
+              "unknown subcommand or wrong number of arguments for '"
+                  + args.getFirst()
+                  + "'. Try SLOWLOG HELP.");
+        }
+        final long count =
+            extra == 0 ? DEFAULT_SLOW_COMMANDS : Numbers.parseLong(args.get(1)).orElse(-2);
+        if (count < -1) {
+          throw new MuninnCommandException("count should be greater than or equal to -1");
+        }
+        yield new ServerCommand.SlowLogGet(count == -1 ? Long.MAX_VALUE : count);
+      }
+      case "LEN" -> {
+        requireSubcommandArity(extra == 0, "slowlog|len");
+        yield new ServerCommand.SlowLogLength();
+      }
+      case "RESET" -> {
+        requireSubcommandArity(extra == 0, "slowlog|reset");
+        yield new ServerCommand.SlowLogReset();
+      }
+      default -> throw unknownSubcommand(args.getFirst(), "SLOWLOG");
+    };
+  }
+
+  private static void requireSubcommandArity(final boolean isRight, final String command) {
+    if (!isRight) {
+      throw Arguments.wrongArity(command);
+    }
+  }
+
+  private static MuninnCommandException unknownSubcommand(
+      final Bytes subcommand, final String command) {
+    return new MuninnCommandException(
+        "unknown subcommand '" + subcommand + "'. Try " + command + " HELP.");
   }
 
   private static Command config(final List<Bytes> args) {
@@ -190,6 +236,7 @@ final class GeneralSyntax {
     table.define("COPY", 2, UNLIMITED, GeneralSyntax::copy);
     table.define("PERSIST", 1, args -> new KeyCommand.Persist(args.get(0)));
     table.define("OBJECT", 1, 2, GeneralSyntax::object);
+    table.define("MEMORY", 1, UNLIMITED, GeneralSyntax::memory);
   }
 
   private static Command expire(
@@ -236,6 +283,23 @@ final class GeneralSyntax {
       }
     }
     return new KeyCommand.Copy(args.get(0), args.get(1), database, replace);
+  }
+
+  private static Command memory(final List<Bytes> args) {
+    if (!Arguments.keyword(args.getFirst()).equals("USAGE")) {
+      throw unknownSubcommand(args.getFirst(), "MEMORY");
+    }
+    requireSubcommandArity(args.size() >= 2, "memory|usage");
+    // Sizes are kept up to date, so there is no need to estimate them from samples.
+    final boolean isValid =
+        args.size() == 2
+            || args.size() == 4
+                && Arguments.keyword(args.get(2)).equals("SAMPLES")
+                && Arguments.integer(args.get(3)) >= 0;
+    if (!isValid) {
+      throw Arguments.syntaxError();
+    }
+    return new KeyCommand.MemoryUsage(args.get(1));
   }
 
   private static Command object(final List<Bytes> args) {

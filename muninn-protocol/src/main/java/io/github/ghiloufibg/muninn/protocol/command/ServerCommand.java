@@ -34,6 +34,12 @@ public sealed interface ServerCommand extends Command {
 
   record LastSave() implements ServerCommand {}
 
+  record SlowLogGet(long count) implements ServerCommand {}
+
+  record SlowLogLength() implements ServerCommand {}
+
+  record SlowLogReset() implements ServerCommand {}
+
   /** Clients such as redis-cli probe this on connect; Muninn publishes no command table. */
   record DescribeCommands() implements ServerCommand {}
 }

@@ -8,6 +8,7 @@ import io.github.ghiloufibg.muninn.core.exception.MuninnTypeException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
 import io.github.ghiloufibg.muninn.protocol.command.ChangesData;
 import io.github.ghiloufibg.muninn.protocol.command.GrowsMemory;
+import io.github.ghiloufibg.muninn.protocol.command.KeyCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ServerCommand;
 import io.github.ghiloufibg.muninn.server.CommandEngine.Request;
@@ -17,6 +18,7 @@ import io.github.ghiloufibg.muninn.store.Keyspace;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,8 +38,11 @@ final class CommandExecutor {
   private final Evictor evictor;
   private final KeyspaceNotifier notifier;
   private final ReplicationFeed feed;
+  private final SlowLog slowLog;
+  private final LongSupplier nanoTime;
 
   private boolean readOnly;
+  private boolean holding;
   private BooleanSupplier hasQuorum = () -> true;
   private boolean groupingLog;
   private boolean groupStarted;
@@ -51,7 +56,11 @@ final class CommandExecutor {
       final MutationLog mutationLog,
       final Evictor evictor,
       final KeyspaceNotifier notifier,
-      final ReplicationFeed feed) {
+      final ReplicationFeed feed,
+      final SlowLog slowLog,
+      final LongSupplier nanoTime) {
+    this.slowLog = slowLog;
+    this.nanoTime = nanoTime;
     this.feed = feed;
     this.keyspace = keyspace;
     this.dispatcher = dispatcher;
@@ -95,6 +104,12 @@ final class CommandExecutor {
   /** While read-only, clients cannot change anything, and nothing is evicted either. */
   void setReadOnly(final boolean isReadOnly) {
     readOnly = isReadOnly;
+  }
+
+  /** While held, no key is removed that a client did not ask to remove. */
+  void holdRemovals(final boolean held) {
+    holding = held;
+    keyspace.holdExpiry(held);
   }
 
   /** Runs what a primary has already run, where every command must succeed as it did there. */
@@ -172,7 +187,8 @@ final class CommandExecutor {
       throw new MuninnCommandException(
           "NOQUORUM", "Writes are refused until a majority of the servers can be reached.");
     }
-    if (!evictor.makeRoom()
+    if (!holding
+        && !evictor.makeRoom()
         && requests.stream().anyMatch(request -> request.command() instanceof GrowsMemory)) {
       throw new MuninnCommandException(
           "OOM", "command not allowed when used memory > 'maxmemory'.");
@@ -188,12 +204,17 @@ final class CommandExecutor {
     final long mutationsBefore = keyspace.mutations();
     final int database = session.database();
     notifier.nowRunning(request.command());
+    keyspace.noticeReads(
+        !session.isReadingUnnoticed() || request.command() instanceof KeyCommand.Touch);
+    final long start = nanoTime.getAsLong();
     try {
       if (request.command() instanceof ReplicationCommand.Wait) {
         return Resp.integer(countUpToDateReplicas());
       }
       return dispatcher.dispatch(session, request.command());
     } finally {
+      slowLog.record(
+          session, request.arguments(), nanoTime.getAsLong() - start, keyspace.clock().millis());
       // Also after a failure, so that whatever it did change reaches the log.
       final List<List<Bytes>> logged = propagation.take(request.arguments());
       if (keyspace.mutations() != mutationsBefore) {

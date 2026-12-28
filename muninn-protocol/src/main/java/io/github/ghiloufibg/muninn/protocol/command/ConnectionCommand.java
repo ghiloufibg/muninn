@@ -22,11 +22,5 @@ public sealed interface ConnectionCommand extends Command {
       Optional<Bytes> clientName)
       implements ConnectionCommand, NotInTransactions {}
 
-  record ClientId() implements ConnectionCommand {}
-
-  record SetClientName(Bytes name) implements ConnectionCommand {}
-
-  record GetClientName() implements ConnectionCommand {}
-
   record Quit() implements ConnectionCommand {}
 }

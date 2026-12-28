@@ -5,7 +5,7 @@ high-throughput single-process database works. It is not a drop-in Redis replace
 
 ## Status
 
-Version 1.3. Every numbered milestone in the roadmap is implemented and tested.
+Version 1.4. Every numbered milestone in the roadmap is implemented and tested.
 
 ## Getting started
 
@@ -103,16 +103,19 @@ large values that are written more often than read, as measured below.
 | Group | Commands |
 |---|---|
 | Strings | `GET`, `GETDEL`, `GETEX`, `GETSET`, `SET`, `SETEX`, `PSETEX`, `SETNX`, `MGET`, `MSET`, `MSETNX`, `APPEND`, `STRLEN`, `GETRANGE`, `SETRANGE`, `INCR`, `DECR`, `INCRBY`, `DECRBY`, `INCRBYFLOAT` |
+| Bitmaps | `SETBIT`, `GETBIT`, `BITCOUNT`, `BITPOS`, `BITOP`, `BITFIELD`, `BITFIELD_RO` |
+| HyperLogLog | `PFADD`, `PFCOUNT`, `PFMERGE` |
 | Lists | `LPUSH`, `RPUSH`, `LPUSHX`, `RPUSHX`, `LPOP`, `RPOP`, `BLPOP`, `BRPOP`, `LMOVE`, `RPOPLPUSH`, `BLMOVE`, `BRPOPLPUSH`, `LPOS`, `LLEN`, `LINDEX`, `LSET`, `LRANGE`, `LTRIM`, `LINSERT`, `LREM` |
 | Hashes | `HSET`, `HMSET`, `HSETNX`, `HGET`, `HMGET`, `HGETALL`, `HKEYS`, `HVALS`, `HDEL`, `HEXISTS`, `HLEN`, `HSTRLEN`, `HINCRBY`, `HINCRBYFLOAT`, `HSCAN` |
 | Sets | `SADD`, `SREM`, `SMEMBERS`, `SISMEMBER`, `SMISMEMBER`, `SMOVE`, `SCARD`, `SPOP`, `SRANDMEMBER`, `SINTER`, `SUNION`, `SDIFF`, `SINTERSTORE`, `SUNIONSTORE`, `SDIFFSTORE`, `SINTERCARD`, `SSCAN` |
 | Sorted sets | `ZADD`, `ZINCRBY`, `ZREM`, `ZSCORE`, `ZMSCORE`, `ZRANK`, `ZREVRANK`, `ZCARD`, `ZCOUNT`, `ZRANGE`, `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREVRANGEBYSCORE`, `ZRANGESTORE`, `ZREMRANGEBYRANK`, `ZREMRANGEBYSCORE`, `ZUNION`, `ZINTER`, `ZDIFF`, `ZUNIONSTORE`, `ZINTERSTORE`, `ZDIFFSTORE`, `ZPOPMIN`, `ZPOPMAX`, `ZSCAN` |
+| Geo | `GEOADD`, `GEODIST`, `GEOHASH`, `GEOPOS`, `GEOSEARCH`, `GEOSEARCHSTORE`, `GEORADIUS`, `GEORADIUS_RO`, `GEORADIUSBYMEMBER`, `GEORADIUSBYMEMBER_RO` |
 | Streams | `XADD`, `XLEN`, `XRANGE`, `XREVRANGE`, `XDEL`, `XTRIM`, `XSETID`, `XREAD`, `XGROUP`, `XREADGROUP`, `XACK`, `XPENDING`, `XCLAIM`, `XAUTOCLAIM`, `XINFO` |
-| Keys | `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `KEYS`, `SCAN`, `RANDOMKEY`, `RENAME`, `RENAMENX`, `COPY`, `TOUCH`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `TTL`, `PTTL`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `OBJECT` |
+| Keys | `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `KEYS`, `SCAN`, `RANDOMKEY`, `RENAME`, `RENAMENX`, `COPY`, `TOUCH`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `TTL`, `PTTL`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `OBJECT`, `MEMORY` |
 | Transactions | `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` |
 | Pub/sub | `SUBSCRIBE`, `PSUBSCRIBE`, `UNSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBLISH` |
 | Replication | `REPLICAOF`, `WAIT` |
-| Server | `AUTH`, `HELLO`, `CLIENT`, `PING`, `ECHO`, `QUIT`, `SELECT`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `INFO`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `SHUTDOWN`, `LASTSAVE`, `CONFIG`, `COMMAND` |
+| Server | `AUTH`, `HELLO`, `CLIENT`, `PING`, `ECHO`, `QUIT`, `SELECT`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `INFO`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `SHUTDOWN`, `LASTSAVE`, `CONFIG`, `SLOWLOG`, `COMMAND` |
 
 ## Concurrency model
 
@@ -160,6 +163,7 @@ subscriber that falls too far behind is disconnected.
 | **M16** (done) | More commands |
 | **M17** (done) | Automatic failover |
 | **M18** (done) | Streams and consumer groups |
+| **M19** (done) | Bitmaps, HyperLogLog, geo and diagnostics |
 
 ## Design decisions
 
@@ -187,14 +191,19 @@ subscriber that falls too far behind is disconnected.
 - No Lua, clustering or per-user access rules.
 - Replication uses its own protocol, so Redis and Muninn cannot replicate each other. A restarted
   replica always copies everything again.
-- Of `CLIENT`, only `ID`, `GETNAME` and `SETNAME` exist. Notifications cover neither missed nor new
-  keys (`m` and `n`).
+- `CLIENT` has no tracking, `CLIENT LIST` leaves out the fields on buffers, and `CLIENT UNPAUSE` also
+  works while everything is paused. Notifications cover neither missed nor new keys (`m` and `n`).
+- Every write to a bitmap copies the whole string, as strings never change in place. At 1 MB that
+  allows about 3,000 writes per second.
+- A `BITFIELD` that writes nothing because of `OVERFLOW FAIL` does not lengthen the string.
+- `PFCOUNT` counts anew on every call, at about 40,000 calls per second.
+- Of `MEMORY`, only `USAGE` exists. It returns the same estimate that `maxmemory` works with.
 - One port serves either encrypted or plain connections, not both.
 - Snapshot files use their own format and cannot be exchanged with Redis.
 - `INCRBYFLOAT` is exact, and doubles print in their shortest form.
 - Streams follow Redis 8 where it differs from 7.0. A consumer created by reading or claiming sends
   no notification.
-- `XINFO STREAM` has no `FULL`, and `XGROUP` and `XINFO` have no `HELP`.
+- No command has a `HELP` form.
 - `SUBSCRIBE` is refused inside `MULTI`.
 - When the append-only file is first turned on, it starts with the snapshot's data.
 

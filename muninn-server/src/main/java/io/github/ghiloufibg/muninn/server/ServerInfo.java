@@ -9,7 +9,7 @@ import java.util.function.Supplier;
 /** Sections of the INFO reply, each rendered on demand by the component that owns the data. */
 final class ServerInfo {
 
-  static final String VERSION = "1.3.0";
+  static final String VERSION = "1.4.0";
 
   private static final Set<String> EVERYTHING = Set.of("all", "everything", "default");
 

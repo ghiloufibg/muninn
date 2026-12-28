@@ -46,4 +46,7 @@ public sealed interface KeyCommand extends Command {
   /** Copies within the selected database unless another one is given. */
   record Copy(Bytes key, Bytes newKey, OptionalInt database, boolean replace)
       implements KeyCommand, GrowsMemory {}
+
+  /** The estimated size of a key and its value, in bytes. */
+  record MemoryUsage(Bytes key) implements KeyCommand {}
 }

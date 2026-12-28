@@ -34,6 +34,11 @@ final class ReplicaWaiters {
     return !waiters.isEmpty() && waiters.containsKey(session);
   }
 
+  OptionalLong offsetOf(final Session session) {
+    final Waiter waiter = waiters.get(session);
+    return waiter == null ? OptionalLong.empty() : OptionalLong.of(waiter.offset());
+  }
+
   void remove(final Session session) {
     waiters.remove(session);
   }

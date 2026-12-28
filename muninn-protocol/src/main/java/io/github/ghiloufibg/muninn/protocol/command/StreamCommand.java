@@ -156,6 +156,9 @@ public sealed interface StreamCommand extends Command {
 
   record DescribeStream(Bytes key) implements StreamCommand {}
 
+  /** Includes the groups and their consumers, each with up to that many of its entries. */
+  record DescribeStreamFully(Bytes key, int count) implements StreamCommand {}
+
   record DescribeGroups(Bytes key) implements StreamCommand {}
 
   record DescribeConsumers(Bytes key, Bytes group) implements StreamCommand {}

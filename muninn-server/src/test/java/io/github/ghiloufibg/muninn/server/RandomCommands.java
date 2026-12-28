@@ -25,7 +25,7 @@ final class RandomCommands {
     final String other = Integer.toString(random.nextInt(KEYS_PER_TYPE));
     final int type = random.nextInt(6);
     final String command =
-        switch (random.nextInt(48)) {
+        switch (random.nextInt(55)) {
           case 0 -> "SET s" + key + " " + item;
           case 1 -> "SET s" + key + " " + item + " EX 10000";
           case 2 -> "INCRBYFLOAT s" + key + " 0.1";
@@ -77,6 +77,13 @@ final class RandomCommands {
               random.nextInt(4) == 0
                   ? "XGROUP DELCONSUMER x" + key + " g" + other + " c" + type
                   : "XTRIM x" + key + " MAXLEN ~ 50";
+          case 47 -> "SETBIT b" + key + " " + random.nextInt(500) + " " + random.nextInt(2);
+          case 48 -> "BITFIELD b" + key + " INCRBY i9 #" + random.nextInt(40) + " " + item;
+          case 49 -> "BITOP XOR b" + key + " b" + other + " b" + key;
+          case 50 -> "PFADD p" + key + " " + item + " x" + item + " " + key;
+          case 51 -> "PFMERGE p" + key + " p" + other;
+          case 52 -> "GEOADD g" + key + " " + random.nextInt(180) + ".5 " + type + ".5 m" + item;
+          case 53 -> "GEOSEARCHSTORE z" + key + " g" + other + " FROMLONLAT 90 3 BYRADIUS 5000 km";
           default -> "EXPIRE " + "lhtzx".charAt(random.nextInt(5)) + key + " 10000";
         };
     return command.split(" ");
@@ -88,7 +95,7 @@ final class RandomCommands {
       final String key = ((Resp.BulkString) element).value().toString();
       final Resp value =
           switch (key.charAt(0)) {
-            case 's' -> client.call("GET", key);
+            case 's', 'b', 'p' -> client.call("GET", key);
             case 'l' -> client.call("LRANGE", key, "0", "-1");
             case 'h' -> client.call("HGETALL", key);
             case 'x' -> describeStream(client, key);

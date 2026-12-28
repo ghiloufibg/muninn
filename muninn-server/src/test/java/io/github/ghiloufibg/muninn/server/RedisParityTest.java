@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Test;
 /** Replays one script against Muninn and a real Redis. Skipped where Redis is not installed. */
 class RedisParityTest {
 
+  private static final long EARLIEST_DATE = 1_000_000_000_000L;
+
   @Test
   void replies_match_a_real_redis_with_compact_encodings()
       throws IOException, InterruptedException {
@@ -101,6 +103,9 @@ class RedisParityTest {
 
   /** How long something has been idle depends on when each server is asked. */
   private static Resp withoutTimes(final String[] command, final Resp reply) {
+    if (command.length > 3 && command[0].equals("XINFO") && command[3].equals("FULL")) {
+      return withoutDates(reply);
+    }
     final Set<Integer> times =
         command[0].equals("XPENDING")
             ? Set.of(2)
@@ -110,6 +115,19 @@ class RedisParityTest {
     return !times.isEmpty() && reply instanceof Resp.ArrayReply rows
         ? new Resp.ArrayReply(rows.elements().stream().map(row -> hide(times, row)).toList())
         : reply;
+  }
+
+  private static Resp withoutDates(final Resp reply) {
+    return switch (reply) {
+      case Resp.ArrayReply array ->
+          new Resp.ArrayReply(
+              array.elements().stream().map(RedisParityTest::withoutDates).toList());
+      case Resp.MapReply map ->
+          new Resp.MapReply(
+              map.keysAndValues().stream().map(RedisParityTest::withoutDates).toList());
+      case Resp.IntegerReply number when number.value() > EARLIEST_DATE -> Resp.integer(0);
+      default -> reply;
+    };
   }
 
   private static Resp hide(final Set<Integer> times, final Resp row) {

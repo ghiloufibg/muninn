@@ -59,6 +59,10 @@ final class KeyCommands {
       }
       case KeyCommand.TimeToLive ttl -> Resp.integer(timeToLive(db, ttl));
       case KeyCommand.Persist persist -> Resp.integer(db.persist(persist.key()));
+      case KeyCommand.MemoryUsage usage -> {
+        final OptionalLong bytes = db.sizeInBytes(usage.key());
+        yield bytes.isPresent() ? Resp.integer(bytes.getAsLong()) : Resp.NullReply.BULK;
+      }
       case KeyCommand.ObjectEncoding object ->
           db.find(object.key())
               .map(value -> Resp.bulk(value.encoding().displayName()))

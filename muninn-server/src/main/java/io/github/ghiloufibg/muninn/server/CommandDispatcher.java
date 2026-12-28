@@ -2,9 +2,13 @@ package io.github.ghiloufibg.muninn.server;
 
 import io.github.ghiloufibg.muninn.core.exception.MuninnCommandException;
 import io.github.ghiloufibg.muninn.protocol.Resp;
+import io.github.ghiloufibg.muninn.protocol.command.BitmapCommand;
+import io.github.ghiloufibg.muninn.protocol.command.ClientCommand;
 import io.github.ghiloufibg.muninn.protocol.command.Command;
 import io.github.ghiloufibg.muninn.protocol.command.ConnectionCommand;
+import io.github.ghiloufibg.muninn.protocol.command.GeoCommand;
 import io.github.ghiloufibg.muninn.protocol.command.HashCommand;
+import io.github.ghiloufibg.muninn.protocol.command.HyperLogLogCommand;
 import io.github.ghiloufibg.muninn.protocol.command.KeyCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ListCommand;
 import io.github.ghiloufibg.muninn.protocol.command.ReplicationCommand;
@@ -23,6 +27,7 @@ final class CommandDispatcher {
 
   private final Keyspace keyspace;
   private final ServerCommands server;
+  private final ClientCommands clients;
   private final KeyCommands keys;
   private final StringCommands strings;
   private final ListCommands lists;
@@ -30,24 +35,31 @@ final class CommandDispatcher {
   private final SetCommands sets;
   private final SortedSetCommands sortedSets;
   private final StreamCommands streams;
+  private final GeoCommands places;
 
   CommandDispatcher(
-      final ServerCommands server, final Keyspace keyspace, final Propagation propagation) {
+      final ServerCommands server,
+      final ClientCommands clients,
+      final Keyspace keyspace,
+      final Propagation propagation) {
     this.keyspace = keyspace;
     this.server = server;
+    this.clients = clients;
     this.keys = new KeyCommands(keyspace, propagation);
     this.strings = new StringCommands(keyspace.clock(), propagation);
     this.lists = new ListCommands(keyspace.encodingLimits(), propagation);
     this.hashes = new HashCommands(keyspace.encodingLimits(), propagation);
     this.sets = new SetCommands(keyspace, propagation);
     this.sortedSets = new SortedSetCommands(keyspace);
+    this.places = new GeoCommands(keyspace);
     this.streams = new StreamCommands(keyspace.clock(), propagation);
   }
 
   /** Logs hold only commands that change data, and none of those need a live server. */
   static CommandDispatcher forReplay(final Keyspace keyspace) {
     return new CommandDispatcher(
-        new ServerCommands(keyspace, new ServerInfo(), null, null, null, null),
+        new ServerCommands(keyspace, new ServerInfo(), null, null, null, null, null),
+        null,
         keyspace,
         new Propagation());
   }
@@ -66,6 +78,10 @@ final class CommandDispatcher {
       case SetCommand set -> sets.execute(db, set);
       case SortedSetCommand sortedSet -> sortedSets.execute(db, sortedSet);
       case StreamCommand stream -> streams.execute(db, stream);
+      case BitmapCommand bitmap -> BitmapCommands.execute(db, bitmap);
+      case HyperLogLogCommand log -> HyperLogLogCommands.execute(db, log);
+      case ClientCommand client -> clients.execute(session, client);
+      case GeoCommand geo -> places.execute(db, geo);
     };
   }
 
@@ -79,13 +95,6 @@ final class CommandDispatcher {
           throw new MuninnCommandException("DB index is out of range");
         }
         session.selectDatabase(select.database());
-        yield Resp.OK;
-      }
-      case ConnectionCommand.ClientId _ -> Resp.integer(session.id());
-      case ConnectionCommand.GetClientName _ ->
-          session.name().length() == 0 ? Resp.NullReply.BULK : Resp.bulk(session.name());
-      case ConnectionCommand.SetClientName naming -> {
-        session.rename(naming.name());
         yield Resp.OK;
       }
       case ConnectionCommand.Authenticate _, ConnectionCommand.Hello _ ->

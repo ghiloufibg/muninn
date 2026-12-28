@@ -67,7 +67,7 @@ final class ClientConnection implements ReplyChannel {
   private final RequestDecoder decoder;
   private final ExecutionLoop loop;
   private final CommandEngine engine;
-  private final Session session = new Session(this);
+  private final Session session;
   private final BlockingQueue<Outgoing> outgoing = new LinkedBlockingQueue<>();
   private final Semaphore requestSlots = new Semaphore(MAX_REQUESTS_IN_FLIGHT);
   private final AtomicLong pendingPushBytes = new AtomicLong();
@@ -84,6 +84,7 @@ final class ClientConnection implements ReplyChannel {
       final ExecutionLoop loop,
       final CommandEngine engine) {
     this.transport = transport;
+    this.session = new Session(this, transport.remoteAddress(), transport.localAddress());
     this.parser = parser;
     this.outputLimits = outputLimits;
     this.limits = limits;

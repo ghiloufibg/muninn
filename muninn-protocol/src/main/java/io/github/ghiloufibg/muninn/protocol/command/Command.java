@@ -13,4 +13,8 @@ public sealed interface Command
         HashCommand,
         SetCommand,
         SortedSetCommand,
-        StreamCommand {}
+        StreamCommand,
+        BitmapCommand,
+        HyperLogLogCommand,
+        GeoCommand,
+        ClientCommand {}
